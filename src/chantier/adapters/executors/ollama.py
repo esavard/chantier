@@ -56,6 +56,20 @@ _SYSTEM_PROMPT = (
     "text or re-run already-passing checks without making edits."
 )
 
+_REVIEW_SYSTEM_PROMPT = (
+    "You are a read-only code reviewer inside the repository worktree. "
+    "Use the provided tools (list_files, read_file, run_command, finish) to inspect the diff, "
+    "code, tests, spec, and CONVENTIONS.md.\n"
+    "Rules:\n"
+    "- Never modify, create, or delete any file.\n"
+    "- Your working directory is already the repository root; always use relative paths inside it.\n"
+    "- Keep findings factual and cite exact files, lines, and requirements.\n"
+    "- End your final review (or your `finish` tool summary) with a standalone final line:\n"
+    "VERDICT: PASS\n"
+    "or\n"
+    "VERDICT: CHANGES"
+)
+
 _TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -156,6 +170,10 @@ _TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+_REVIEW_TOOLS: list[dict[str, Any]] = [
+    t for t in _TOOLS if t["function"]["name"] not in ("write_file", "edit_file")
+]
+
 
 def ollama_base_url() -> str:
     raw = os.environ.get("OLLAMA_API_BASE") or os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
@@ -222,8 +240,11 @@ class OllamaExecutor:
         last_prompt_tokens = 0
         started = last_activity = time.monotonic()
         deadline = started + self.spec.timeout_s
+        is_review = request.phase == Phase.REVIEW
+        system_prompt = _REVIEW_SYSTEM_PROMPT if is_review else _SYSTEM_PROMPT
+        tools = _REVIEW_TOOLS if is_review else _TOOLS
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": request.prompt},
         ]
 
@@ -246,7 +267,7 @@ class OllamaExecutor:
                 payload = {
                     "model": self.model_name,
                     "messages": messages,
-                    "tools": _TOOLS,
+                    "tools": tools,
                     "stream": True,
                     "keep_alive": -1,
                     "options": {"num_ctx": self.num_ctx, "temperature": self.temperature},
@@ -296,6 +317,15 @@ class OllamaExecutor:
 
                 if not tool_calls:
                     if turn_idx < self.max_turns - 1:
+                        if is_review and not _has_review_verdict(content or "\n".join(texts)):
+                            verdict_err = (
+                                "error: cannot finish review without a final line "
+                                "'VERDICT: PASS' or 'VERDICT: CHANGES'."
+                            )
+                            log.write(f"  -> {verdict_err}\n")
+                            log.flush()
+                            messages.append({"role": "user", "content": verdict_err})
+                            continue
                         pending_err, checks_passed, failed_check_edits = _check_finish_gates(
                             request,
                             edits=edits,
@@ -331,26 +361,33 @@ class OllamaExecutor:
                     if parse_err is not None:
                         output = f"error: invalid arguments for {name}: {parse_err}"
                     elif name == "finish":
-                        gate_err, checks_passed, failed_check_edits = _check_finish_gates(
-                            request,
-                            edits=edits,
-                            checks_passed=checks_passed,
-                            failed_check_edits=failed_check_edits,
-                            deadline=deadline,
-                            idle_timeout_s=self.spec.idle_timeout_s,
-                        )
-                        if gate_err:
-                            output = gate_err
+                        summary = _str_arg(args, "summary").strip()
+                        if is_review and not _has_review_verdict(summary or "\n".join(texts)):
+                            output = (
+                                "error: cannot finish review — summary must end with "
+                                "'VERDICT: PASS' or 'VERDICT: CHANGES'."
+                            )
                         else:
-                            summary = _str_arg(args, "summary").strip()
-                            if summary:
-                                texts.extend(ln for ln in summary.splitlines() if ln.strip())
-                                log.write(summary.rstrip("\n") + "\n")
-                            output = "finished"
-                            finished = True
+                            gate_err, checks_passed, failed_check_edits = _check_finish_gates(
+                                request,
+                                edits=edits,
+                                checks_passed=checks_passed,
+                                failed_check_edits=failed_check_edits,
+                                deadline=deadline,
+                                idle_timeout_s=self.spec.idle_timeout_s,
+                            )
+                            if gate_err:
+                                output = gate_err
+                            else:
+                                if summary:
+                                    texts.extend(ln for ln in summary.splitlines() if ln.strip())
+                                    log.write(summary.rstrip("\n") + "\n")
+                                output = "finished"
+                                finished = True
                     else:
                         output = _dispatch_tool(
-                            name, args, request.workdir, deadline=deadline, idle_timeout_s=self.spec.idle_timeout_s
+                            name, args, request.workdir,
+                            deadline=deadline, idle_timeout_s=self.spec.idle_timeout_s, read_only=is_review,
                         )
                         if name in ("write_file", "edit_file") and not output.startswith("error:"):
                             edits += 1
@@ -379,6 +416,15 @@ class OllamaExecutor:
             msg = f"ollama exceeded {self.max_turns} turns without finishing"
             log.write(f"\n[chantier] {msg}\n")
             return ExecutionResult(exit_code=1, usage=usage, summary=_tail([*texts, msg]))
+
+
+def _has_review_verdict(text: str) -> bool:
+    for line in reversed(text.strip().splitlines()):
+        upper = line.strip().upper()
+        if upper.startswith("VERDICT:"):
+            value = upper.removeprefix("VERDICT:").strip()
+            return value.startswith("PASS") or value.startswith("CHANGES")
+    return False
 
 
 def _check_finish_gates(
@@ -626,9 +672,11 @@ def _str_arg(args: dict[str, Any], key: str, default: str = "") -> str:
 
 
 def _dispatch_tool(
-    name: str, args: dict[str, Any], workdir: Path, *, deadline: float, idle_timeout_s: int
+    name: str, args: dict[str, Any], workdir: Path, *, deadline: float, idle_timeout_s: int, read_only: bool = False
 ) -> str:
     try:
+        if read_only and name in ("write_file", "edit_file"):
+            return f"error: tool '{name}' is disabled during review"
         if name == "list_files":
             return _tool_list_files(workdir, _str_arg(args, "path", "."), _int_arg(args, "max_depth", 4))
         if name == "read_file":

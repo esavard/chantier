@@ -247,22 +247,47 @@ class Scheduler:
         return result, run
 
     def _review(self, ticket: Ticket, worktree: Path) -> bool:
-        name = self.routing.executor_for(ticket, Phase.REVIEW)
-        executor = self.executors.get(name or "")
-        if executor is None:
-            self._block(ticket, AttentionKind.EXECUTOR_ERROR, f"review executor '{name}' is not configured")
+        ladder = self.routing.ladder(ticket.kind, Phase.REVIEW)
+        if not ladder:
+            self._block(ticket, AttentionKind.EXECUTOR_ERROR, "review executor '' is not configured")
             return False
-        result, run = self._execute(ticket, Phase.REVIEW, executor, worktree)
-        verdict_line = _last_verdict(result.summary)
-        if result.exit_code != 0 or result.killed_reason or verdict_line is None:
-            self._finish(run, RunOutcome.ERROR, result.killed_reason or "review produced no VERDICT line")
-            self._block(ticket, AttentionKind.EXECUTOR_ERROR, "review run failed; human needed")
+        start_idx = min(ticket.ladder_step, len(ladder) - 1)
+        last_feedback = ""
+        for idx in range(start_idx, len(ladder)):
+            name = ladder[idx]
+            executor = self.executors.get(name)
+            if executor is None:
+                self._block(ticket, AttentionKind.EXECUTOR_ERROR, f"review executor '{name}' is not configured")
+                return False
+            if executor.spec.tier == Tier.FRONTIER and not self._budget_allows(ticket.project):
+                last_feedback = "Review skipped: frontier budget exceeded today."
+                continue
+            result, run = self._execute(ticket, Phase.REVIEW, executor, worktree)
+            if result.exit_code == EXECUTOR_MISSING_EXIT and result.killed_reason is None:
+                self._finish(run, RunOutcome.ERROR, result.summary)
+                self._block(ticket, AttentionKind.EXECUTOR_ERROR, f"{name} could not start: {result.summary}")
+                return False
+            verdict_line = _last_verdict(result.summary)
+            if result.killed_reason:
+                self._finish(run, RunOutcome.KILLED, result.killed_reason)
+                last_feedback = f"Review run on {name} was stopped by the supervisor: {result.killed_reason}"
+                continue
+            if result.exit_code != 0 or verdict_line is None:
+                detail = (
+                    f"exit {result.exit_code}: {result.summary}"
+                    if result.exit_code != 0
+                    else "review produced no VERDICT line"
+                )
+                self._finish(run, RunOutcome.ERROR, detail)
+                last_feedback = f"Review run on {name} failed: {detail[-500:]}"
+                continue
+            if verdict_line == "PASS":
+                self._finish(run, RunOutcome.SUCCEEDED, "review passed")
+                return True
+            self._finish(run, RunOutcome.REJECTED, result.summary[-4000:])
+            self._fail(ticket, "The reviewer requested changes:\n" + result.summary[-4000:])
             return False
-        if verdict_line == "PASS":
-            self._finish(run, RunOutcome.SUCCEEDED, "review passed")
-            return True
-        self._finish(run, RunOutcome.REJECTED, result.summary[-4000:])
-        self._fail(ticket, "The reviewer requested changes:\n" + result.summary[-4000:])
+        self._fail(ticket, last_feedback or "Review run failed.")
         return False
 
     def _deliver(self, ticket: Ticket, worktree: Path) -> None:

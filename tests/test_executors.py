@@ -718,6 +718,44 @@ def test_ollama_executor_compacts_old_write_edit_tool_call_args(tmp_path: Path, 
     assert "omitted" in compacted_args["content"].lower()
 
 
+def test_ollama_executor_review_phase_is_read_only_and_requires_verdict(tmp_path: Path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    turns = [
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "function": {"name": "write_file", "arguments": {"path": "x.txt", "content": "nope"}}},
+                {"id": "c2", "function": {"name": "finish", "arguments": {"summary": "Looks fine."}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 100, "eval_count": 10},
+        ],
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c3", "function": {"name": "finish", "arguments": {"summary": "All good.\nVERDICT: PASS"}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 120, "eval_count": 10},
+        ],
+    ]
+    req = ExecutionRequest(
+        ticket=Ticket(id="demo/s", project="demo", kind=TicketKind.IMPLEMENT, title="t", spec_path="s.md"),
+        phase=Phase.REVIEW,
+        workdir=work,
+        prompt="Review s.md",
+        log_path=tmp_path / "review.log",
+    )
+    with _FakeOllamaServer(turns) as server:
+        monkeypatch.setenv("OLLAMA_API_BASE", server.url)
+        ex = OllamaExecutor(ExecutorSpec(name="ollama", adapter="ollama", tier=Tier.LOCAL, model="qwen3-coder:30b"))
+        result = ex.execute(req, lambda line: None)
+
+    assert result.exit_code == 0
+    assert not (work / "x.txt").exists()
+    tool_names = [t["function"]["name"] for t in server.chat_requests[0]["tools"]]
+    assert "write_file" not in tool_names and "edit_file" not in tool_names
+    tool_msgs = [m for m in server.chat_requests[1]["messages"] if m.get("role") == "tool"]
+    assert "disabled during review" in tool_msgs[0]["content"]
+    assert "verdict: pass" in tool_msgs[1]["content"].lower()
+    assert result.summary.splitlines()[-1].strip() == "VERDICT: PASS"
+
+
 def test_ollama_model_probe_catalog_vram_tok_s_and_tool_calling(monkeypatch):
     turns = [
         [

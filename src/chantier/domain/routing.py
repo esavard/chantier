@@ -40,7 +40,7 @@ class RoutingPolicy:
         """Executor for the ticket's current rung, or None if the ladder is exhausted."""
         ladder = self.ladder(ticket.kind, phase)
         if phase == Phase.REVIEW:
-            return ladder[0] if ladder else None
+            return ladder[min(ticket.ladder_step, len(ladder) - 1)] if ladder else None
         return ladder[ticket.ladder_step] if ticket.ladder_step < len(ladder) else None
 
     def record_failure(self, ticket: Ticket) -> bool:

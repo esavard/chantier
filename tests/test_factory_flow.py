@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from chantier.application.metrics import build_report
-from chantier.domain.model import AttentionKind, RunOutcome, Stage, Tier
+from chantier.domain.model import AttentionKind, Phase, RunOutcome, Stage, Tier
 
 from conftest import git
 
@@ -224,3 +226,52 @@ def test_drain_stops_new_dispatch(env):
     app.store.set_flag("drain", None)
     assert len(app.scheduler.tick().dispatched) == 1
     app.scheduler.wait(timeout=120)
+
+
+def test_killed_local_review_falls_back_to_next_review_rung(env, tmp_path: Path):
+    pass_script = tmp_path / "pass_review.py"
+    pass_script.write_text("print('Reviewed ok.')\nprint('VERDICT: PASS')\n")
+    env.configure(
+        {
+            "local": ("good_agent.py", "local"),
+            "bad_reviewer": ("looping_agent.py", "local"),
+            "frontier_reviewer": ("good_agent.py", "frontier"),
+        },
+        {"implement/implement": ["local"], "implement/review": ["bad_reviewer", "frontier_reviewer"]},
+        project={"gates": {"spec_approval": "auto", "merge": "auto"}, "review": True},
+    )
+    env.write_spec("spec_001_parser", "Parser")
+    app = env.app()
+    # Point the fallback reviewer at our inline pass script while keeping config valid.
+    spec_obj = app.scheduler.executors["frontier_reviewer"].spec
+    object.__setattr__(spec_obj, "args", (spec_obj.args[0], str(pass_script)))
+    app.board.sync_project("demo")
+    run_until_idle(app)
+
+    ticket = app.store.get_ticket("demo/spec_001_parser")
+    assert ticket.stage == Stage.DONE
+    runs = app.store.list_runs("demo")
+    assert [(r.phase, r.executor, r.outcome) for r in runs] == [
+        (Phase.IMPLEMENT, "local", RunOutcome.SUCCEEDED),
+        (Phase.REVIEW, "bad_reviewer", RunOutcome.KILLED),
+        (Phase.REVIEW, "frontier_reviewer", RunOutcome.SUCCEEDED),
+    ]
+
+
+def test_failed_review_without_fallback_retries_instead_of_blocking(env):
+    env.configure(
+        {"local": ("good_agent.py", "local"), "bad_reviewer": ("looping_agent.py", "local")},
+        {"implement/implement": ["local"], "implement/review": ["bad_reviewer"]},
+        project={"gates": {"spec_approval": "auto", "merge": "auto"}, "review": True},
+        attempts_per_rung=2,
+    )
+    env.write_spec("spec_001_parser", "Parser")
+    app = env.app()
+    app.board.sync_project("demo")
+    app.scheduler.tick()
+    app.scheduler.wait(timeout=120)
+
+    ticket = app.store.get_ticket("demo/spec_001_parser")
+    assert ticket.stage == Stage.READY and ticket.attempt == 1
+    assert "stopped by the supervisor" in ticket.feedback
+    assert app.store.list_attention() == []
