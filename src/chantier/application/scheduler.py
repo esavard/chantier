@@ -41,6 +41,14 @@ from chantier.domain.workflow import RevisionConflict, unmet_dependencies
 
 DRAIN_FLAG = "drain"
 EXECUTOR_MISSING_EXIT = 127
+_NO_CHANGES_HEADER = (
+    "Previous attempt made no changes to the branch; you MUST edit files to address this feedback:\n"
+)
+_CHANGE_REQUIRED_PREFIXES = (
+    "The reviewer requested changes:",
+    "Rejected at the merge gate",
+    _NO_CHANGES_HEADER.splitlines()[0],
+)
 
 PromptBuilder = Callable[[Ticket, Phase, Path], str]
 
@@ -186,6 +194,8 @@ class Scheduler:
         if ticket.fresh_start:
             ticket.fresh_start = False
             ticket = self.store.save_ticket(ticket, ticket.revision)
+        prior_diff = self.workspace.diff(worktree, settings.base_branch)
+        changes_required = bool(prior_diff) and _requires_diff_change(ticket.feedback)
         result, run = self._execute(ticket, phase, executor, worktree)
 
         self.workspace.commit_all(
@@ -203,6 +213,10 @@ class Scheduler:
         if result.exit_code != 0:
             self._finish(run, RunOutcome.ERROR, f"exit {result.exit_code}: {result.summary}")
             self._fail(ticket, f"Previous attempt exited with code {result.exit_code}.")
+            return
+        if changes_required and self.workspace.diff(worktree, settings.base_branch) == prior_diff:
+            self._finish(run, RunOutcome.FAILED_CHECKS, "no changes made to address previous rejection")
+            self._fail(ticket, _no_changes_feedback(ticket.feedback))
             return
 
         verdict: Verdict = verify(ticket, settings, self.workspace, self.runner, worktree)
@@ -374,6 +388,16 @@ class Scheduler:
             project=project,
         )
         return False
+
+
+def _requires_diff_change(feedback: str) -> bool:
+    return feedback.startswith(_CHANGE_REQUIRED_PREFIXES)
+
+
+def _no_changes_feedback(feedback: str) -> str:
+    if feedback.startswith(_NO_CHANGES_HEADER):
+        return feedback
+    return _NO_CHANGES_HEADER + feedback
 
 
 def _last_verdict(text: str) -> str | None:

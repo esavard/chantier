@@ -348,3 +348,41 @@ def test_failed_review_without_fallback_retries_instead_of_blocking(env):
     assert ticket.stage == Stage.READY and ticket.attempt == 1
     assert "stopped by the supervisor" in ticket.feedback
     assert app.store.list_attention() == []
+
+
+def test_noop_retry_after_rejected_review_skips_duplicate_review_and_preserves_feedback(env, tmp_path: Path):
+    reject_script = tmp_path / "reject_review.py"
+    reject_script.write_text("print('Finding: fix error hierarchy.')\nprint('VERDICT: CHANGES')\n")
+    env.configure(
+        {"local": ("good_agent.py", "local"), "reviewer": ("good_agent.py", "frontier")},
+        {"implement/implement": ["local"], "implement/review": ["reviewer"]},
+        project={"gates": {"spec_approval": "auto", "merge": "auto"}, "review": True},
+        attempts_per_rung=3,
+    )
+    env.write_spec("spec_001_parser", "Parser")
+    app = env.app()
+    spec_obj = app.scheduler.executors["reviewer"].spec
+    object.__setattr__(spec_obj, "args", (spec_obj.args[0], str(reject_script)))
+    app.board.sync_project("demo")
+
+    # Attempt 1: local implements, reviewer rejects with findings.
+    app.scheduler.tick()
+    app.scheduler.wait(timeout=120)
+    ticket = app.store.get_ticket("demo/spec_001_parser")
+    assert ticket.stage == Stage.READY
+    assert "fix error hierarchy" in ticket.feedback
+
+    # Attempt 2: good_agent writes the exact same file again (zero diff change) -> must NOT re-run frontier review.
+    app.scheduler.tick()
+    app.scheduler.wait(timeout=120)
+    ticket = app.store.get_ticket("demo/spec_001_parser")
+    assert ticket.stage == Stage.READY and ticket.attempt == 2
+    assert "made no changes" in ticket.feedback
+    assert "fix error hierarchy" in ticket.feedback  # original reviewer findings preserved
+
+    runs = app.store.list_runs("demo")
+    assert [(r.phase, r.executor, r.outcome) for r in runs] == [
+        (Phase.IMPLEMENT, "local", RunOutcome.SUCCEEDED),
+        (Phase.REVIEW, "reviewer", RunOutcome.REJECTED),
+        (Phase.IMPLEMENT, "local", RunOutcome.FAILED_CHECKS),
+    ]
