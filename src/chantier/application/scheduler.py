@@ -229,9 +229,12 @@ class Scheduler:
         self._finish(run, RunOutcome.SUCCEEDED, result.summary)
 
         if settings.review and ticket.kind == TicketKind.IMPLEMENT:
-            ticket = self.board.move(self._fresh(ticket), Stage.REVIEWING, "verified; review requested", "scheduler")
-            if not self._review(ticket, worktree):
-                return
+            review_ladder = self.routing.ladder(ticket.kind, Phase.REVIEW)
+            # Do not pay a frontier executor to review its own escalated implementation.
+            if not (executor.spec.tier == Tier.FRONTIER and set(review_ladder) == {executor.spec.name}):
+                ticket = self.board.move(self._fresh(ticket), Stage.REVIEWING, "verified; review requested", "scheduler")
+                if not self._review(ticket, worktree):
+                    return
         self._deliver(self._fresh(ticket), worktree)
 
     def _execute(self, ticket: Ticket, phase: Phase, executor: Executor, worktree: Path) -> tuple[ExecutionResult, Run]:

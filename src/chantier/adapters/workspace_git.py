@@ -71,6 +71,8 @@ class GitWorkspace:
             mirror.parent.mkdir(parents=True, exist_ok=True)
             _git(mirror.parent, "clone", "--quiet", _resolve_repo(repo), mirror.name)
         else:
+            if (mirror / ".git" / "MERGE_HEAD").exists():
+                _run(mirror, "merge", "--abort")
             _git(mirror, "fetch", "--quiet", "--prune", "origin")
         _ensure_excludes(mirror)
         if not _ok(mirror, "rev-parse", "--verify", "--quiet", f"origin/{base_branch}"):
@@ -140,11 +142,24 @@ class GitWorkspace:
     @_serialized
     def merge(self, project: str, branch: str, base_branch: str) -> None:
         mirror = self._mirror(project)
+        if (mirror / ".git" / "MERGE_HEAD").exists():
+            _run(mirror, "merge", "--abort")
         _git(mirror, "fetch", "--quiet", "origin")
         if self.is_merged(project, branch, base_branch):
             return
         _git(mirror, "checkout", "--quiet", "-B", base_branch, f"origin/{base_branch}")
-        _git(mirror, *IDENTITY, "merge", "--quiet", "--no-ff", "-m", f"Merge {branch} (chantier)", branch)
+        try:
+            _git(mirror, *IDENTITY, "merge", "--quiet", "--no-ff", "-m", f"Merge {branch} (chantier)", branch)
+        except GitError as exc:
+            _, conflict_out = _run(mirror, "diff", "--name-only", "--diff-filter=U")
+            conflicts = [line for line in conflict_out.splitlines() if line]
+            _run(mirror, "merge", "--abort")
+            _run(mirror, "reset", "--quiet", "--hard", f"origin/{base_branch}")
+            detail = f" ({', '.join(conflicts)})" if conflicts else ""
+            raise GitError(
+                f"merge conflict merging {branch} into {base_branch}{detail}. "
+                "Resolve the merge in the deliverable repo; chantier will mark the ticket done automatically."
+            ) from exc
         try:
             _git(mirror, "push", "--quiet", "origin", base_branch)
         except GitError as exc:

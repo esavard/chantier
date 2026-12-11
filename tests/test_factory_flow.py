@@ -254,6 +254,40 @@ def test_workspace_excludes_runtime_caches_and_explains_checked_out_branch_deliv
         ws.deliver("demo", wt, "chantier/spec_001_init")
 
 
+def test_merge_conflict_aborts_mirror_cleanly_and_allows_subsequent_sync(tmp_path: Path):
+    repo = tmp_path / "deliverable"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "receive.denyCurrentBranch", "updateInstead")
+    (repo / "shared.py").write_text("base = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+
+    ws = GitWorkspace(tmp_path / "workspaces")
+    mirror = ws.sync("demo", str(repo), "main")
+
+    t1 = Ticket(id="demo/spec_001", project="demo", kind=TicketKind.IMPLEMENT,
+                title="One", spec_path="docs/specs/spec_001.md", branch="chantier/spec_001")
+    t2 = Ticket(id="demo/spec_002", project="demo", kind=TicketKind.IMPLEMENT,
+                title="Two", spec_path="docs/specs/spec_002.md", branch="chantier/spec_002")
+    wt1 = ws.prepare_worktree("demo", t1, "main")
+    wt2 = ws.prepare_worktree("demo", t2, "main")
+    (wt1 / "shared.py").write_text("base = 2\n")
+    (wt2 / "shared.py").write_text("base = 3\n")
+    ws.commit_all(wt1, "spec 1")
+    ws.commit_all(wt2, "spec 2")
+    ws.deliver("demo", wt1, "chantier/spec_001")
+    ws.deliver("demo", wt2, "chantier/spec_002")
+
+    ws.merge("demo", "chantier/spec_001", "main")
+    with pytest.raises(GitError, match=r"merge conflict.*shared\.py"):
+        ws.merge("demo", "chantier/spec_002", "main")
+
+    # Mirror must NOT be left mid-merge; subsequent syncs keep working.
+    assert not (mirror / ".git" / "MERGE_HEAD").exists()
+    ws.sync("demo", str(repo), "main")
+
+
 def test_merge_gate_rejection_sends_work_back_with_the_reason(env):
     env.configure({"local": ("good_agent.py", "local")}, {"implement/implement": ["local"]},
                   project={"gates": {"spec_approval": "auto"}})
@@ -386,3 +420,48 @@ def test_noop_retry_after_rejected_review_skips_duplicate_review_and_preserves_f
         (Phase.REVIEW, "reviewer", RunOutcome.REJECTED),
         (Phase.IMPLEMENT, "local", RunOutcome.FAILED_CHECKS),
     ]
+
+
+def test_frontier_escalation_skips_self_review_on_same_executor(env):
+    env.configure(
+        {"local": ("looping_agent.py", "local"), "frontier": ("good_agent.py", "frontier")},
+        {"implement/implement": ["local", "frontier"], "implement/review": ["frontier"]},
+        project={"gates": {"spec_approval": "auto", "merge": "auto"}, "review": True},
+        attempts_per_rung=1,
+    )
+    env.write_spec("spec_001_parser", "Parser")
+    app = env.app()
+    app.board.sync_project("demo")
+    run_until_idle(app)
+
+    ticket = app.store.get_ticket("demo/spec_001_parser")
+    assert ticket.stage == Stage.DONE
+    runs = app.store.list_runs("demo")
+    assert [(r.phase, r.executor, r.outcome) for r in runs] == [
+        (Phase.IMPLEMENT, "local", RunOutcome.KILLED),
+        (Phase.IMPLEMENT, "frontier", RunOutcome.SUCCEEDED),
+    ]
+
+
+def test_scope_enforcement_feedback_includes_git_checkout_guidance(env):
+    env.configure(
+        {"local": ("good_agent.py", "local")},
+        {"implement/implement": ["local"]},
+        project={"gates": {"spec_approval": "auto"}, "scope_mode": "enforce"},
+        attempts_per_rung=2,
+    )
+    # Declare a scope that does NOT include src/spec_001_parser.py written by good_agent.py.
+    env.write_spec("spec_001_parser", "Parser", commit=False)
+    spec_path = env.target / "docs" / "specs" / "spec_001_parser.md"
+    spec_path.write_text(spec_path.read_text().replace("`src/`", "`src/only_here.py`"))
+    git(env.target, "add", "-A")
+    git(env.target, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "narrow scope")
+    app = env.app()
+    app.board.sync_project("demo")
+    app.scheduler.tick()
+    app.scheduler.wait(timeout=120)
+
+    ticket = app.store.get_ticket("demo/spec_001_parser")
+    assert ticket.stage == Stage.READY and ticket.attempt == 1
+    assert "src/spec_001_parser.py" in ticket.feedback
+    assert "git checkout origin/main -- <file>" in ticket.feedback

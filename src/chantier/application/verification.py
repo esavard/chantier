@@ -81,7 +81,15 @@ def _verify_implementation(
         outside = scope_violations(changed, doc.scope_paths, allow)
         if outside:
             message = "files changed outside the spec's declared scope: " + ", ".join(outside)
-            (verdict.failures if settings.scope_mode == "enforce" else verdict.warnings).append(message)
+            if settings.scope_mode == "enforce":
+                message += (
+                    f" (previous attempts are already committed on this branch; restore modified base files with "
+                    f"`git checkout origin/{settings.base_branch} -- <file>` or remove newly created files with "
+                    "`git rm -f <file>`, and place any needed symbols inside the spec's declared paths)"
+                )
+                verdict.failures.append(message)
+            else:
+                verdict.warnings.append(message)
 
 
 def _verify_plan(

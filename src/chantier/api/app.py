@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from chantier.adapters.workspace_git import GitError
 from chantier.application.board import BoardError
 from chantier.application.metrics import build_report
 from chantier.application.scheduler import DRAIN_FLAG
@@ -35,7 +36,7 @@ def create_app(app: App) -> FastAPI:
             return fn()
         except BoardError as exc:
             raise HTTPException(404 if "unknown" in str(exc) else 409, str(exc)) from exc
-        except (TransitionError, RevisionConflict) as exc:
+        except (TransitionError, RevisionConflict, GitError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @api.get("/", include_in_schema=False)

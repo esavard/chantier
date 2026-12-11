@@ -6,6 +6,7 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 
+from chantier.adapters.workspace_git import GitError
 from chantier.api.app import create_app
 from chantier.cli.main import _parser, main
 from test_executors import _FakeOllamaServer
@@ -76,7 +77,7 @@ def test_serve_prints_dashboard_url(configured, monkeypatch, capsys):
     assert calls[-1] == ("0.0.0.0", 9001)
 
 
-def test_api_board_and_gates(configured):
+def test_api_board_and_gates(configured, monkeypatch):
     from chantier.bootstrap import build
 
     app = build(configured.home)
@@ -92,6 +93,12 @@ def test_api_board_and_gates(configured):
     assert [x["to"] for x in detail["transitions"]] == ["ready"]
     assert client.get("/api/metrics").json()["savings"]["local_runs"] == 0
     assert client.get("/api/attention").json() == []
+
+    # Git errors (e.g. merge conflicts) must return JSON 409 rather than plain-text 500.
+    monkeypatch.setattr(app.board, "approve", lambda *_a, **_kw: (_ for _ in ()).throw(GitError("merge conflict")))
+    resp = client.post("/api/tickets/demo/spec_001_parser/approve")
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "merge conflict"
 
 
 def test_cli_bench_parser_and_probe_only(tmp_path, monkeypatch, capsys):
