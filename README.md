@@ -67,9 +67,16 @@ Placeholders:
 ### Install, once
 
 ```bash
+# Install globally from GitHub (exposes `chantier` in ~/.local/bin)
 uv tool install --from git+https://github.com/esavard/chantier 'chantier[web]'
+
+# Or install globally in editable mode from a local clone (stays in sync with local edits)
+uv tool install --editable '/path/to/chantier[web]'
+
 chantier init          # writes ~/.chantier/config.yaml: edit executors, routing, pricing
 ```
+
+Ensure `~/.local/bin` is on your `PATH` (or run `uv tool update-shell`).
 
 ### Brownfield: an existing repo
 
@@ -133,7 +140,7 @@ Everyday commands:
 | Command | What |
 |---|---|
 | `chantier board [project] [--watch]` | kanban in the terminal |
-| `chantier serve [--run]` | web board + HTTP API (localhost) |
+| `chantier serve [--run]` | web board + HTTP API (`http://localhost:8765`, `--host` / `--port` to override) |
 | `chantier attention` | what needs a human |
 | `chantier show <ticket>` | transitions, runs, feedback |
 | `chantier approve / reject / unblock <ticket>` | gates |

@@ -50,6 +50,25 @@ def test_init_writes_an_example_config(tmp_path, monkeypatch):
     assert "executors:" in (tmp_path / "h" / "config.yaml").read_text()
 
 
+def test_serve_prints_dashboard_url(configured, monkeypatch, capsys):
+    calls: list[tuple[str, int]] = []
+
+    def fake_run(_app, host: str, port: int, log_level: str = "warning") -> None:
+        calls.append((host, port))
+
+    monkeypatch.setattr("uvicorn.run", fake_run)
+
+    assert main(["serve"]) == 0
+    out = capsys.readouterr().out
+    assert "http://127.0.0.1:8765" in out
+    assert calls == [("127.0.0.1", 8765)]
+
+    assert main(["serve", "--host", "0.0.0.0", "--port", "9001"]) == 0
+    out = capsys.readouterr().out
+    assert "http://localhost:9001" in out
+    assert calls[-1] == ("0.0.0.0", 9001)
+
+
 def test_api_board_and_gates(configured):
     from chantier.bootstrap import build
 

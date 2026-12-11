@@ -328,6 +328,8 @@ def cmd_serve(args) -> int:
         console.print("[red]The web UI needs the 'web' extra:[/] uv sync --extra web")
         return 1
     app = build()
+    url_host = "localhost" if args.host == "0.0.0.0" else args.host
+    console.print(f"[bold]chantier dashboard:[/] http://{url_host}:{args.port}")
     stop = threading.Event()
     if args.run:
         threading.Thread(target=factory_loop, args=(app, args.interval, stop), daemon=True).start()
