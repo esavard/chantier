@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
 from chantier.adapters.workspace_git import GitError
 from chantier.api.app import create_app
+from chantier.api.progress import run_activity, spec_checklist_progress
 from chantier.cli.main import _parser, main
+from chantier.domain.model import Phase, Run, Tier
 from test_executors import _FakeOllamaServer
 
 
@@ -86,6 +89,7 @@ def test_api_board_and_gates(configured, monkeypatch):
     assert client.get("/").status_code == 200
     tickets = client.get("/api/tickets").json()
     assert [t["stage"] for t in tickets] == ["draft"]
+    assert tickets[0]["active_run"] is None
     assert client.post("/api/tickets/demo/spec_001_parser/approve").json()["stage"] == "ready"
     assert client.post("/api/tickets/demo/spec_001_parser/approve").status_code == 409
     assert client.get("/api/tickets/demo/missing").status_code == 404
@@ -99,6 +103,98 @@ def test_api_board_and_gates(configured, monkeypatch):
     resp = client.post("/api/tickets/demo/spec_001_parser/approve")
     assert resp.status_code == 409
     assert resp.json()["detail"] == "merge conflict"
+
+
+def test_api_active_run_progress_and_log_parsers(configured, tmp_path):
+    from chantier.bootstrap import build
+
+    # Unit-check log parsers across Ollama, Antigravity, Claude Code, and missing files.
+    assert run_activity(None)["steps"] == 0
+    assert run_activity(str(tmp_path / "missing.log"))["steps"] == 0
+
+    ollama_log = tmp_path / "ollama.log"
+    ollama_log.write_text(
+        "# ollama qwen3\n"
+        'tool read_file {"path": "docs/specs/spec_001.md"}\n'
+        'tool edit_file {"path": "src/demo/parser.py"}\n'
+        'tool run_command {"command": "uv run pytest -q"}\n',
+        encoding="utf-8",
+    )
+    act = run_activity(str(ollama_log))
+    assert act["steps"] == 3
+    assert act["activity"] == "run_command uv run pytest -q"
+    assert act["recent"] == [
+        "read_file specs/spec_001.md",
+        "edit_file demo/parser.py",
+        "run_command uv run pytest -q",
+    ]
+    assert act["updated_at"] is not None
+
+    agy_log = tmp_path / "agy.log"
+    agy_log.write_text(
+        json.dumps({"event": "step_update", "step_update": {
+            "step_index": 7, "step_type": "tool", "tool_name": "run_command",
+            "tool_info": {"parameters": {"CommandLine": "uv run pytest -q"}},
+        }}) + "\n"
+        + json.dumps({"event": "step_update", "step_update": {
+            "step_index": 8, "step_type": "agent_response", "text_delta": "VERDICT: PASS",
+        }}) + "\n",
+        encoding="utf-8",
+    )
+    agy_act = run_activity(str(agy_log))
+    assert agy_act["steps"] == 8
+    assert agy_act["activity"] == "writing response"
+    assert agy_act["recent"] == ["run_command uv run pytest -q", "writing response"]
+
+    claude_log = tmp_path / "claude.log"
+    claude_log.write_text(
+        json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": "/repo/src/app.py"}},
+        ]}}) + "\n",
+        encoding="utf-8",
+    )
+    claude_act = run_activity(str(claude_log))
+    assert claude_act["steps"] == 1
+    assert claude_act["activity"] == "Edit src/app.py"
+
+    # End-to-end API exposure with active run + worktree spec checklist progress.
+    app = build(configured.home)
+    client = TestClient(create_app(app))
+    app.board.sync_project("demo")
+    ticket = app.board.approve("demo/spec_001_parser", actor="human")
+    worktree = app.board.workspace.prepare_worktree("demo", ticket, "main")
+    spec_file = worktree / ticket.spec_path
+    spec_file.write_text(
+        "# spec_001_parser\n\n## 4. Requirements\n- [x] first done\n- [ ] second pending\n",
+        encoding="utf-8",
+    )
+    assert spec_checklist_progress(worktree, ticket.spec_path) == {"checked": 1, "total": 2}
+
+    app.store.add_run(Run(
+        ticket_id=ticket.id,
+        executor="local",
+        tier=Tier.LOCAL,
+        model="qwen3",
+        phase=Phase.IMPLEMENT,
+        attempt=1,
+        started_at=datetime.now(UTC) - timedelta(seconds=42),
+        log_path=str(ollama_log),
+    ))
+
+    board_ticket = client.get("/api/tickets").json()[0]
+    ar = board_ticket["active_run"]
+    assert ar is not None
+    assert ar["executor"] == "local"
+    assert ar["phase"] == "implement"
+    assert ar["elapsed_s"] >= 40.0
+    assert ar["steps"] == 3
+    assert ar["activity"] == "run_command uv run pytest -q"
+    assert ar["checklist"] == {"checked": 1, "total": 2}
+    assert "recent" not in ar
+
+    detail = client.get("/api/tickets/demo/spec_001_parser").json()
+    assert detail["active_run"]["recent"][-1] == "run_command uv run pytest -q"
+    assert detail["runs"][0]["seconds"] >= 40.0
 
 
 def test_cli_bench_parser_and_probe_only(tmp_path, monkeypatch, capsys):

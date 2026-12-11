@@ -16,16 +16,21 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; }
-  header { display: flex; align-items: baseline; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   header h1 { margin: 0; font-size: 18px; letter-spacing: .02em; }
   header h1 span { color: var(--accent); }
   header .muted { color: var(--muted); }
   select { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
-  .strip { display: flex; gap: 24px; padding: 12px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .strip { display: flex; gap: 24px; padding: 12px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; align-items: center; }
   .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
   .stat small { color: var(--muted); }
+  .overall { min-width: 170px; }
+  .overall .segbar { display: flex; height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: 5px; }
+  .overall .seg-done { background: var(--ok); }
+  .overall .seg-merge { background: var(--accent); }
+  .overall .seg-active { background: var(--run); }
   main { display: grid; grid-template-columns: 1fr 320px; gap: 16px; padding: 16px 20px; }
-  .board { display: grid; grid-template-columns: repeat(7, minmax(130px, 1fr)); gap: 10px; overflow-x: auto; }
+  .board { display: grid; grid-template-columns: repeat(7, minmax(145px, 1fr)); gap: 10px; overflow-x: auto; }
   .col h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--line);
           border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; }
@@ -35,6 +40,20 @@
   .s-draft { border-left-color: var(--warn); } .s-running, .s-reviewing { border-left-color: var(--run); }
   .s-awaiting_merge { border-left-color: var(--accent); } .s-blocked { border-left-color: var(--bad); }
   .s-done { border-left-color: var(--ok); opacity: .75; }
+  .progress { margin-top: 7px; padding-top: 6px; border-top: 1px dashed var(--line); }
+  .run-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .run-head .timer { margin-left: auto; color: var(--muted); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--run); flex: 0 0 auto; animation: pulse 1.6s ease-in-out infinite; }
+  .dot.stale { background: var(--warn); }
+  @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.8); } }
+  .pbar { position: relative; height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: 5px; }
+  .pbar-fill { height: 100%; background: var(--run); border-radius: 99px; transition: width .3s ease; }
+  .pbar-indet { position: absolute; top: 0; bottom: 0; width: 38%; border-radius: 99px; background: var(--run);
+                animation: slide 1.4s ease-in-out infinite; }
+  @keyframes slide { 0% { left: -38%; } 100% { left: 100%; } }
+  .activity { margin-top: 4px; font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+              white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .checks-meta { margin-top: 3px; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
   aside h2 { font-size: 13px; margin: 0 0 8px; }
   .att { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
   .att .kind { font-size: 11px; text-transform: uppercase; color: var(--accent); }
@@ -44,6 +63,9 @@
   dialog::backdrop { background: rgba(0,0,0,.35); }
   .detail { padding: 18px 20px; }
   .detail h3 { margin: 0 0 4px; }
+  .live-box { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--run); border-radius: 8px; background: var(--bg); }
+  .live-box pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted);
+                  margin: 8px 0 0; max-height: 150px; overflow-y: auto; }
   .detail table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 12px; }
   .detail td, .detail th { text-align: left; border-bottom: 1px solid var(--line); padding: 4px 6px; vertical-align: top; }
   .actions { display: flex; gap: 8px; margin-top: 12px; }
@@ -75,6 +97,35 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls;
                                  if (text !== undefined) e.textContent = text; return e; };
 const money = (v) => "$" + (v || 0).toFixed(2);
+let openTicketId = null;
+
+function fmtDuration(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60), rs = s % 60;
+  if (m < 60) return `${m}m ${String(rs).padStart(2, "0")}s`;
+  const h = Math.floor(m / 60), rm = m % 60;
+  return `${h}h ${String(rm).padStart(2, "0")}m`;
+}
+
+function secondsSince(iso) {
+  if (!iso) return null;
+  const ms = Date.now() - Date.parse(iso);
+  return Number.isFinite(ms) ? Math.max(0, ms / 1000) : null;
+}
+
+function tickClocks() {
+  for (const node of document.querySelectorAll("[data-started]")) {
+    const s = secondsSince(node.dataset.started);
+    if (s !== null) node.textContent = fmtDuration(s);
+  }
+  for (const node of document.querySelectorAll("[data-updated]")) {
+    const age = secondsSince(node.dataset.updated);
+    if (age === null) continue;
+    if (node.dataset.updatedMode === "label") node.textContent = "output " + fmtDuration(age) + " ago";
+    else node.classList.toggle("stale", age > 60);
+  }
+}
 
 async function api(path, options) {
   const res = await fetch(path, options);
@@ -87,8 +138,61 @@ async function refresh() {
   const q = project ? "?project=" + encodeURIComponent(project) : "";
   const [tickets, attention, metrics, status] = await Promise.all([
     api("/api/tickets" + q), api("/api/attention"), api("/api/metrics" + q).catch(() => null), api("/api/status")]);
-  renderBoard(tickets); renderAttention(attention); renderMetrics(metrics);
+  renderBoard(tickets); renderAttention(attention); renderMetrics(metrics, tickets);
   $("status").textContent = (status.draining ? "draining · " : "") + status.running.length + " running";
+  if (openTicketId && $("dialog").open) {
+    const current = tickets.find(t => t.id === openTicketId);
+    if (current && current.active_run) await openTicket(openTicketId, true);
+  }
+}
+
+function renderProgress(ar) {
+  const box = el("div", "progress");
+  const head = el("div", "run-head");
+  const dot = el("span", "dot");
+  if (ar.updated_at) {
+    dot.dataset.updated = ar.updated_at;
+    const age = secondsSince(ar.updated_at);
+    if (age !== null && age > 60) dot.classList.add("stale");
+  }
+  const timer = el("span", "timer", fmtDuration(ar.elapsed_s));
+  timer.dataset.started = ar.started_at;
+  head.append(dot, el("span", null, ar.executor), timer);
+  box.append(head);
+
+  const bar = el("div", "pbar");
+  const hasChecks = ar.phase === "implement" && ar.checklist && ar.checklist.total > 0;
+  if (hasChecks && ar.checklist.checked > 0) {
+    const fill = el("div", "pbar-fill");
+    fill.style.width = Math.min(100, Math.round((ar.checklist.checked / ar.checklist.total) * 100)) + "%";
+    bar.append(fill);
+  } else {
+    bar.append(el("div", "pbar-indet"));
+  }
+  box.append(bar);
+
+  const sub = [];
+  if (hasChecks) sub.push(`${ar.checklist.checked}/${ar.checklist.total} checks`);
+  if (ar.steps > 0) sub.push(`step ${ar.steps}`);
+  if (sub.length) {
+    const row = el("div", "checks-meta");
+    row.append(el("span", null, sub.join(" · ")));
+    if (ar.updated_at) {
+      const age = secondsSince(ar.updated_at);
+      const ago = el("span", null, age !== null ? `output ${fmtDuration(age)} ago` : "");
+      ago.dataset.updated = ar.updated_at;
+      ago.dataset.updatedMode = "label";
+      row.append(ago);
+    }
+    box.append(row);
+  }
+
+  if (ar.activity) {
+    const act = el("div", "activity", ar.activity);
+    act.title = ar.activity;
+    box.append(act);
+  }
+  return box;
 }
 
 function renderBoard(tickets) {
@@ -102,6 +206,7 @@ function renderBoard(tickets) {
       const meta = [t.project, t.kind === "plan" ? "plan" : null,
                     t.attempt ? `try ${t.attempt + 1}` : null, t.ladder_step ? `escalated ×${t.ladder_step}` : null];
       card.append(el("div", "meta", meta.filter(Boolean).join(" · ")));
+      if (t.active_run) card.append(renderProgress(t.active_run));
       card.onclick = () => openTicket(t.id);
       col.append(card);
     }
@@ -121,8 +226,25 @@ function renderAttention(items) {
   }
 }
 
-function renderMetrics(m) {
+function renderMetrics(m, tickets) {
   const strip = $("metrics"); strip.replaceChildren();
+  const activeTickets = (tickets || []).filter(t => t.stage !== "cancelled");
+  if (activeTickets.length) {
+    const total = activeTickets.length;
+    const done = activeTickets.filter(t => t.stage === "done").length;
+    const merge = activeTickets.filter(t => t.stage === "awaiting_merge").length;
+    const running = activeTickets.filter(t => t.stage === "running" || t.stage === "reviewing").length;
+    const pct = Math.round((done / total) * 100);
+    const d = el("div", "stat overall");
+    d.append(el("b", null, `${done} / ${total} (${pct}%)`), el("small", null, "board progress"));
+    const bar = el("div", "segbar");
+    const seg = (cls, n) => { const s = el("div", cls); s.style.width = ((n / total) * 100) + "%"; return s; };
+    if (done) bar.append(seg("seg-done", done));
+    if (merge) bar.append(seg("seg-merge", merge));
+    if (running) bar.append(seg("seg-active", running));
+    d.append(bar);
+    strip.append(d);
+  }
   if (!m) { strip.append(el("span", "empty", "Metrics need a reference model in pricing.")); return; }
   const s = m.savings;
   const stats = [["frontier spend", money(s.frontier_spend_usd)],
@@ -135,8 +257,9 @@ function renderMetrics(m) {
   }
 }
 
-async function openTicket(id) {
+async function openTicket(id, silent = false) {
   const t = await api("/api/tickets/" + id);
+  openTicketId = id;
   const d = $("detail"); d.replaceChildren();
   d.append(el("h3", null, t.title), el("div", "meta", `${t.id} · ${t.stage} · ${t.spec_path} · branch ${t.branch || "-"}`));
   if (t.depends_on.length) d.append(el("div", "meta", "depends on " + t.depends_on.join(", ")));
@@ -154,13 +277,29 @@ async function openTicket(id) {
                                             button("Cancel", null, () => ask("Reason?", r => act("reject", {reason: r}))));
   actions.append(button("Close", null, () => $("dialog").close()));
   d.append(actions);
+  if (t.active_run) {
+    const ar = t.active_run;
+    const box = el("div", "live-box");
+    const head = el("div", "run-head");
+    const dot = el("span", "dot");
+    if (ar.updated_at) dot.dataset.updated = ar.updated_at;
+    const info = [`${ar.phase} on ${ar.executor}` + (ar.model ? ` (${ar.model})` : "")];
+    if (ar.checklist && ar.checklist.total > 0) info.push(`${ar.checklist.checked}/${ar.checklist.total} checks`);
+    if (ar.steps > 0) info.push(`step ${ar.steps}`);
+    const timer = el("span", "timer", fmtDuration(ar.elapsed_s));
+    timer.dataset.started = ar.started_at;
+    head.append(dot, el("span", null, info.join(" · ")), timer);
+    box.append(head);
+    if (ar.recent && ar.recent.length) box.append(el("pre", null, ar.recent.join("\n")));
+    d.append(box);
+  }
   if (t.feedback) { d.append(el("h4", null, "Feedback for the next attempt"), el("pre", null, t.feedback)); }
   d.append(table(["attempt", "phase", "executor", "outcome", "tokens", "cost", "time", "detail"],
     t.runs.map(r => [r.attempt, r.phase, r.executor, r.outcome || "running", r.tokens.toLocaleString(),
-                     money(r.cost_usd), Math.round(r.seconds) + "s", (r.detail || "").split("\n")[0]])));
+                     money(r.cost_usd), fmtDuration(r.seconds), (r.detail || "").split("\n")[0]])));
   d.append(table(["when", "from", "to", "by", "cause"],
     t.transitions.map(x => [x.at.slice(5, 16).replace("T", " "), x.from, x.to, x.actor, x.cause])));
-  $("dialog").showModal();
+  if (!silent && !$("dialog").open) $("dialog").showModal();
 }
 
 function button(label, cls, onclick) { const b = el("button", cls, label); b.onclick = onclick; return b; }
@@ -172,11 +311,14 @@ function table(headers, rows) {
   return t;
 }
 
+$("dialog").addEventListener("close", () => { openTicketId = null; });
+
 (async () => {
   for (const p of await api("/api/projects")) $("project").append(new Option(p.name, p.name));
   $("project").onchange = refresh;
   await refresh();
   setInterval(() => refresh().catch(() => {}), 5000);
+  setInterval(tickClocks, 1000);
 })();
 </script>
 </body>
