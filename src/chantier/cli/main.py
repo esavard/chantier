@@ -121,7 +121,13 @@ def cmd_init(args) -> int:
 
 
 def cmd_add(args) -> int:
-    data = {"repo": args.repo, "base_branch": args.base, "pack": args.pack}
+    data = {
+        "repo": args.repo,
+        "base_branch": args.base,
+        "pack": args.pack,
+        "review": True,
+        "scope_mode": "enforce",
+    }
     if args.check:
         data["checks"] = args.check
     path = write_project(factory_home(), args.name, data)

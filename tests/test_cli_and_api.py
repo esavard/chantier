@@ -50,6 +50,13 @@ def test_init_writes_an_example_config(tmp_path, monkeypatch):
     assert "executors:" in (tmp_path / "h" / "config.yaml").read_text()
 
 
+def test_add_enables_review_and_enforce_scope_by_default(configured, capsys):
+    assert main(["add", "extra", "--repo", str(configured.target)]) == 0
+    proj_yaml = (configured.home / "projects" / "extra.yaml").read_text()
+    assert "review: true" in proj_yaml
+    assert "scope_mode: enforce" in proj_yaml
+
+
 def test_serve_prints_dashboard_url(configured, monkeypatch, capsys):
     calls: list[tuple[str, int]] = []
 
