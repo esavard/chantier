@@ -175,8 +175,13 @@ _REVIEW_TOOLS: list[dict[str, Any]] = [
 ]
 
 
-def ollama_base_url() -> str:
-    raw = os.environ.get("OLLAMA_API_BASE") or os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
+def ollama_base_url(configured: str = "") -> str:
+    raw = (
+        configured.strip()
+        or os.environ.get("OLLAMA_API_BASE")
+        or os.environ.get("OLLAMA_HOST")
+        or "http://localhost:11434"
+    )
     url = raw.strip().rstrip("/")
     if url and "://" not in url:
         url = f"http://{url}"
@@ -213,7 +218,7 @@ class OllamaExecutor:
 
     @property
     def ollama_url(self) -> str:
-        return ollama_base_url()
+        return ollama_base_url(self.spec.base_url)
 
     @property
     def model_name(self) -> str:
@@ -861,7 +866,7 @@ class OllamaModelProbe:
 
     @property
     def ollama_url(self) -> str:
-        return (self._base_url or ollama_base_url()).rstrip("/")
+        return ollama_base_url(self._base_url or "")
 
     def list_models(self) -> list[str]:
         try:

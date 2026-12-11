@@ -62,6 +62,7 @@ def load_config(home: Path | None = None) -> FactoryConfig:
             adapter=_required(data, "adapter", f"executors.{name}"),
             tier=Tier(_required(data, "tier", f"executors.{name}")),
             model=str(data.get("model", "")),
+            base_url=str(data.get("base_url", "")),
             seats=int(data.get("seats", 1)),
             args=tuple(str(a) for a in data.get("args", [])),
             timeout_s=int(data.get("timeout_s", 3600)),

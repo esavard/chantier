@@ -829,3 +829,40 @@ def test_ollama_model_probe_handles_unreachable_server(monkeypatch):
     assert res.reachable is False
     assert res.tool_calling_ok is False
     assert res.error
+
+
+def test_ollama_executor_uses_configured_base_url_from_config(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    work = tmp_path / "work"
+    work.mkdir()
+    turns = [
+        [
+            {"message": {"role": "assistant", "content": "Done."}, "done": True, "done_reason": "stop",
+             "prompt_eval_count": 40, "eval_count": 5},
+        ],
+    ]
+    with _FakeOllamaServer(turns, tags=["qwen3-coder:30b"]) as server:
+        home = tmp_path / "h"
+        home.mkdir()
+        (home / "projects").mkdir()
+        (home / "config.yaml").write_text(
+            "executors:\n"
+            "  ollama:\n"
+            "    adapter: ollama\n"
+            "    tier: local\n"
+            "    model: qwen3-coder:30b\n"
+            f"    base_url: {server.url}\n",
+            encoding="utf-8",
+        )
+        app = build(home)
+        ex = app.scheduler.executors["ollama"]
+        assert isinstance(ex, OllamaExecutor)
+        assert ex.ollama_url == server.url
+        result = ex.execute(_ollama_request(work), lambda line: None)
+        assert result.exit_code == 0
+
+        from chantier.bootstrap import build_benchmarker
+
+        bench = build_benchmarker(home)
+        assert bench.probe.list_models() == ["qwen3-coder:30b"]

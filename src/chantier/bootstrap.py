@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from chantier.adapters.config_yaml import ConfigError, FactoryConfig, PromptLibrary, load_config
@@ -88,9 +88,15 @@ def build_benchmarker(home: Path | None = None) -> Benchmarker:
         rev_name = review_ladder[0]
         rev_spec = config.executors[rev_name]
         review_executor = ADAPTERS[rev_spec.adapter](rev_spec)
+    ollama_url = next(
+        (spec.base_url for spec in config.executors.values() if spec.adapter == "ollama" and spec.base_url),
+        "",
+    )
     return Benchmarker(
-        probe=OllamaModelProbe(),
-        executor_factory=OllamaExecutor,
+        probe=OllamaModelProbe(base_url=ollama_url or None),
+        executor_factory=lambda spec: OllamaExecutor(
+            spec if spec.base_url or not ollama_url else replace(spec, base_url=ollama_url)
+        ),
         workspace_factory=GitWorkspace,
         runner=ShellRunner(),
         projects=config.projects,

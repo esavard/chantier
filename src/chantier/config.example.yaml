@@ -8,7 +8,8 @@ executors:
   ollama:
     adapter: ollama
     tier: local
-    model: qwen3-coder:30b             # Ollama host: $OLLAMA_API_BASE (default http://localhost:11434)
+    model: qwen3-coder:30b
+    # base_url: http://localhost:11434 # optional remote/local Ollama host (overrides $OLLAMA_API_BASE / $OLLAMA_HOST)
     seats: 1
     args: ["--num-ctx", "32768"]
     idle_timeout_s: 600                # no output for 10 min -> killed

@@ -19,6 +19,7 @@ class ExecutorSpec:
     adapter: str                     # "claude_code" | "codex" | "antigravity" | "ollama" | "command"
     tier: Tier
     model: str = ""
+    base_url: str = ""               # optional endpoint URL (e.g. remote Ollama host)
     seats: int = 1                   # concurrent runs allowed (local GPU: usually 1)
     args: tuple[str, ...] = ()       # extra CLI arguments, adapter-specific
     timeout_s: int = 3600            # hard cap on a run
