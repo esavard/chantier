@@ -56,13 +56,14 @@ def verify(
 
     if ticket.kind == TicketKind.IMPLEMENT:
         _verify_implementation(ticket, settings, spec_text, changed, verdict)
+        # Code checks only apply to implementation tickets; plan tickets may only add specs
+        # and run on greenfield repos before any project scaffolding or test runner exists.
+        for command in settings.checks:
+            code, output = runner.run(command, worktree, check_timeout_s)
+            if code != 0:
+                verdict.failures.append(f"check failed (exit {code}): {command}\n{output[-OUTPUT_TAIL:]}")
     else:
         _verify_plan(ticket, settings, workspace, worktree, changed, verdict)
-
-    for command in settings.checks:
-        code, output = runner.run(command, worktree, check_timeout_s)
-        if code != 0:
-            verdict.failures.append(f"check failed (exit {code}): {command}\n{output[-OUTPUT_TAIL:]}")
     return verdict
 
 

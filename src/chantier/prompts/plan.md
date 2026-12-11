@@ -9,7 +9,8 @@ Output: one file per spec, `{specs_dir}/spec_NNN_<short_snake_case_description>.
 Decomposition rules (DDD / event-driven, small blast radius):
 - One spec = one cohesive slice that an agent can implement and test alone: a bounded context's aggregate, its events and commands, a policy, a read model, or a UI page. Prefer more, smaller specs over one large one.
 - Order follows the dependency graph: infrastructure/scaffolding, then aggregates and entities, then domain events, then commands, then policies and read models, then UI. A spec may only depend on specs that come before it.
-- Domain events are named in the past tense. Commands publish events; policies react to events; read models subscribe to events.
+- Greenfield scaffolding: when the repository has no code yet, `spec_001` must create a `.gitignore` covering the blueprint's stacks and caches (e.g. `__pycache__/`, `*.py[cod]`, `.venv/`, `.pytest_cache/`, `.import_linter_cache/`, `node_modules/`, `dist/`, `.idea/`, `.vscode/`) — listing `.gitignore` in `Relevant modules/paths` — and bootstrap every stack, manifest, linter, and minimal passing smoke test required so every configured project check passes from `spec_001` onward (do not defer a test/lint harness referenced by project checks, such as a frontend `package.json`, to a later spec).
+{checks_section}- Domain events are named in the past tense. Commands publish events; policies react to events; read models subscribe to events.
 - Every requirement is a testable checkbox with an acceptance condition (`input -> exact expected result`). Reject vague words ("properly", "e.g.", "or").
 
 Each spec follows this structure exactly (the factory parses the bold fields):

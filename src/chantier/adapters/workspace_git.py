@@ -20,8 +20,16 @@ from pathlib import Path
 
 from chantier.domain.model import Ticket
 
-# Agent tool artifacts that must never reach a deliverable.
-EXCLUDES = (".chantier-prompt.md",)
+# Agent tool and runtime cache artifacts that must never reach a deliverable.
+EXCLUDES = (
+    ".chantier-prompt.md",
+    "__pycache__/",
+    "*.py[cod]",
+    ".pytest_cache/",
+    ".import_linter_cache/",
+    ".venv/",
+    "node_modules/",
+)
 IDENTITY = ("-c", "user.name=chantier", "-c", "user.email=chantier@localhost")
 
 
@@ -62,12 +70,9 @@ class GitWorkspace:
         if not (mirror / ".git").exists():
             mirror.parent.mkdir(parents=True, exist_ok=True)
             _git(mirror.parent, "clone", "--quiet", _resolve_repo(repo), mirror.name)
-            exclude = mirror / ".git" / "info" / "exclude"
-            exclude.parent.mkdir(parents=True, exist_ok=True)
-            with exclude.open("a") as fh:
-                fh.write("\n".join(EXCLUDES) + "\n")
         else:
             _git(mirror, "fetch", "--quiet", "--prune", "origin")
+        _ensure_excludes(mirror)
         if not _ok(mirror, "rev-parse", "--verify", "--quiet", f"origin/{base_branch}"):
             raise GitError(f"{project}: base branch '{base_branch}' not found on the remote (empty repo?)")
         _git(mirror, "checkout", "--quiet", "-B", base_branch, f"origin/{base_branch}")
@@ -123,7 +128,14 @@ class GitWorkspace:
 
     @_serialized
     def deliver(self, project: str, worktree: Path, branch: str) -> None:
-        _git(worktree, "push", "--quiet", "--force", "origin", f"HEAD:refs/heads/{branch}")
+        try:
+            _git(worktree, "push", "--quiet", "--force", "origin", f"HEAD:refs/heads/{branch}")
+        except GitError as exc:
+            raise GitError(
+                f"could not push branch {branch}: {exc}. If the deliverable is a local non-bare repo with "
+                f"{branch} checked out, switch it back to its base branch (or run "
+                "`git config receive.denyCurrentBranch updateInstead` in it), then unblock the ticket."
+            ) from exc
 
     @_serialized
     def merge(self, project: str, branch: str, base_branch: str) -> None:
@@ -158,6 +170,18 @@ class GitWorkspace:
         path = self._worktree(project, ticket)
         if path.exists():
             _run(self._mirror(project), "worktree", "remove", "--force", str(path))
+
+
+def _ensure_excludes(mirror: Path) -> None:
+    exclude = mirror / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    existing = set(exclude.read_text(encoding="utf-8").splitlines()) if exclude.is_file() else set()
+    missing = [pattern for pattern in EXCLUDES if pattern not in existing]
+    if missing:
+        with exclude.open("a", encoding="utf-8") as fh:
+            if existing and not exclude.read_text(encoding="utf-8").endswith("\n"):
+                fh.write("\n")
+            fh.write("\n".join(missing) + "\n")
 
 
 def _resolve_repo(repo: str) -> str:

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from chantier.adapters.workspace_git import GitError, GitWorkspace
 from chantier.application.metrics import build_report
-from chantier.domain.model import AttentionKind, Phase, RunOutcome, Stage, Tier
+from chantier.domain.model import AttentionKind, Phase, RunOutcome, Stage, Ticket, TicketKind, Tier
 
 from conftest import git
 
@@ -179,6 +182,76 @@ def test_greenfield_plan_produces_specs_that_enter_the_same_pipeline(env):
     assert {t.stage for t in app.store.list_tickets("demo")} == {Stage.DONE}
     plan_run = [r for r in app.store.list_runs("demo") if r.ticket_id == plan.id][0]
     assert plan_run.tier == Tier.FRONTIER and plan_run.cost_usd == 0.21  # cost reported by the CLI wins
+
+
+def test_greenfield_plan_skips_project_code_checks(env):
+    env.configure(
+        {"frontier": ("planner_agent.py", "frontier"), "local": ("good_agent.py", "local")},
+        {"plan/plan": ["frontier"], "implement/implement": ["local"]},
+        project={
+            "gates": {"spec_approval": "auto", "merge": "auto"},
+            # Code checks cannot pass on a greenfield repo before implementation specs create the code.
+            "checks": ["test -f src/spec_001_ledger.py"],
+        },
+        attempts_per_rung=1,
+    )
+    (env.target / "docs").mkdir()
+    (env.target / "docs" / "blueprint.md").write_text("# Ledger app\nBounded context: Ledger.\n")
+    git(env.target, "add", "-A")
+    git(env.target, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "blueprint")
+    app = env.app()
+
+    plan = app.board.request_plan("demo")
+    plan_prompt = app.scheduler.prompts(plan, Phase.PLAN, env.tmp)
+    assert "spec_001" in plan_prompt
+    assert ".gitignore" in plan_prompt
+    assert "test -f src/spec_001_ledger.py" in plan_prompt
+
+    run_until_idle(app)
+    assert app.store.get_ticket(plan.id).stage == Stage.DONE
+
+    # Implementation tickets still run project checks once specs are imported.
+    app.board.sync_project("demo")
+    run_until_idle(app)
+    assert {t.stage for t in app.store.list_tickets("demo")} == {Stage.DONE}
+
+
+def test_workspace_excludes_runtime_caches_and_explains_checked_out_branch_deliver_error(tmp_path: Path):
+    repo = tmp_path / "deliverable"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("# Demo\n")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+
+    ws = GitWorkspace(tmp_path / "workspaces")
+    ws.sync("demo", str(repo), "main")
+    ticket = Ticket(
+        id="demo/spec_001_init",
+        project="demo",
+        kind=TicketKind.IMPLEMENT,
+        title="Init",
+        spec_path="docs/specs/spec_001_init.md",
+        branch="chantier/spec_001_init",
+    )
+    wt = ws.prepare_worktree("demo", ticket, "main")
+    (wt / "src").mkdir()
+    (wt / "src" / "ok.py").write_text("x = 1\n")
+    (wt / "src" / "__pycache__").mkdir()
+    (wt / "src" / "__pycache__" / "ok.cpython-313.pyc").write_bytes(b"\x00\x01")
+    (wt / ".pytest_cache").mkdir()
+    (wt / ".pytest_cache" / "README.md").write_text("cache\n")
+
+    assert ws.commit_all(wt, "attempt 1") is True
+    assert ws.changed_files(wt, "main") == ["src/ok.py"]
+
+    # First delivery succeeds; if the user checks out that branch in a non-bare repo, a force-push fails cleanly.
+    ws.deliver("demo", wt, "chantier/spec_001_init")
+    git(repo, "checkout", "-q", "chantier/spec_001_init")
+    (wt / "src" / "ok.py").write_text("x = 2\n")
+    ws.commit_all(wt, "attempt 2")
+    with pytest.raises(GitError, match="receive.denyCurrentBranch"):
+        ws.deliver("demo", wt, "chantier/spec_001_init")
 
 
 def test_merge_gate_rejection_sends_work_back_with_the_reason(env):
