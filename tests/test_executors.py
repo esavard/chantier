@@ -866,3 +866,64 @@ def test_ollama_executor_uses_configured_base_url_from_config(tmp_path: Path, mo
 
         bench = build_benchmarker(home)
         assert bench.probe.list_models() == ["qwen3-coder:30b"]
+
+
+def test_ollama_executor_nudges_empty_turn_and_requires_code_edit_after_rejection(tmp_path: Path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    spec_path = work / "s.md"
+    spec_path.write_text("# Spec\n\n- [x] already ticked\n", encoding="utf-8")
+    (work / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+    turns = [
+        # Turn 1: empty thinking-only response (no content, no tool calls) — must NOT exit early.
+        [
+            {"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop",
+             "prompt_eval_count": 50, "eval_count": 5},
+        ],
+        # Turn 2: model tries to finish without editing any code/test file despite reviewer rejection.
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "function": {"name": "finish", "arguments": {"summary": "Looks good already."}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 60, "eval_count": 10},
+        ],
+        # Turn 3: model edits app.py to address feedback.
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c2", "function": {"name": "edit_file", "arguments": {
+                    "path": "app.py", "old_text": "VALUE = 1", "new_text": "VALUE = 2",
+                }}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 80, "eval_count": 15},
+        ],
+        # Turn 4: model finishes cleanly after making a real code edit.
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c3", "function": {"name": "finish", "arguments": {"summary": "Fixed VALUE to 2."}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 90, "eval_count": 10},
+        ],
+    ]
+    req = ExecutionRequest(
+        ticket=Ticket(
+            id="demo/s", project="demo", kind=TicketKind.IMPLEMENT, title="t", spec_path="s.md",
+            approved_spec_sha=normalized_spec_hash(spec_path.read_text(encoding="utf-8")),
+            feedback="The reviewer requested changes:\nUpdate VALUE to 2.",
+        ),
+        phase=Phase.IMPLEMENT,
+        workdir=work,
+        prompt="Fix review findings",
+        log_path=tmp_path / "retry.log",
+    )
+    with _FakeOllamaServer(turns) as server:
+        monkeypatch.setenv("OLLAMA_API_BASE", server.url)
+        ex = OllamaExecutor(ExecutorSpec(name="ollama", adapter="ollama", tier=Tier.LOCAL, model="qwen3-coder:30b"))
+        assert ex.max_turns == 150
+        result = ex.execute(req, lambda line: None)
+
+    assert result.exit_code == 0
+    assert (work / "app.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+    assert len(server.chat_requests) == 4
+    # Turn 2 received the empty-turn nudge
+    assert "continue working" in server.chat_requests[1]["messages"][-1]["content"].lower()
+    # Turn 3 received the mandatory-edit rejection on the premature finish tool call
+    tool_msgs = [m for m in server.chat_requests[2]["messages"] if m.get("role") == "tool"]
+    assert "have not edited any code or test file" in tool_msgs[-1]["content"].lower()

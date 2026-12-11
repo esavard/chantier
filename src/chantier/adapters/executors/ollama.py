@@ -22,8 +22,14 @@ from chantier.domain.routing import ExecutorSpec
 from chantier.specs import normalized_spec_hash, parse_spec
 
 DEFAULT_NUM_CTX = 32768
-DEFAULT_MAX_TURNS = 80
+DEFAULT_MAX_TURNS = 150
 DEFAULT_TEMPERATURE = 0.2
+MAX_EMPTY_TURNS = 3
+_EDIT_REQUIRED_FEEDBACK_PREFIXES = (
+    "The reviewer requested changes:",
+    "Rejected at the merge gate",
+    "Previous attempt made no changes",
+)
 MAX_LIST_FILES = 300
 MAX_READ_CHARS = 10000
 MAX_CMD_OUTPUT_CHARS = 5000
@@ -46,8 +52,9 @@ _SYSTEM_PROMPT = (
     "- Edit spec checkboxes with edit_file targeting ONLY '- [ ] ' -> '- [x] ' (or appending "
     "'NOT DONE: <reason>'). Pass exact full lines as old_text/new_text; never retype, shorten, or alter "
     "spec prose/instructions, and never run global sed on '[ ]'.\n"
-    "- If the prompt includes prior verification or reviewer feedback, address EVERY finding explicitly "
-    "and never revert to a design that was already rejected.\n"
+    "- If the prompt includes prior verification or reviewer feedback, address EVERY finding explicitly, "
+    "never revert to a design that was already rejected, and edit the relevant code/test files even if "
+    "spec checkboxes are already '[x]' from a previous attempt.\n"
     "- Before finishing, verify every rule in CONVENTIONS.md (formatting, line length <= 100 chars, "
     "allowed dependencies, clean type-check/linter output without new warnings, no leftover build "
     "binaries) and ensure every acceptance criterion in the spec has an explicit test assertion.\n"
@@ -240,6 +247,8 @@ class OllamaExecutor:
         usage = Usage()
         texts: list[str] = []
         edits = 0
+        code_edits = 0
+        empty_turns = 0
         checks_passed = False
         failed_check_edits: int | None = None
         last_prompt_tokens = 0
@@ -322,6 +331,16 @@ class OllamaExecutor:
 
                 if not tool_calls:
                     if turn_idx < self.max_turns - 1:
+                        if not content.strip() and empty_turns < MAX_EMPTY_TURNS:
+                            empty_turns += 1
+                            nudge = (
+                                "Continue working: call tools to inspect/edit files and run checks, "
+                                "or call `finish` with a summary once everything is verified."
+                            )
+                            log.write("  -> [chantier] empty turn; prompting model to continue\n")
+                            log.flush()
+                            messages.append({"role": "user", "content": nudge})
+                            continue
                         if is_review and not _has_review_verdict(content or "\n".join(texts)):
                             verdict_err = (
                                 "error: cannot finish review without a final line "
@@ -334,6 +353,7 @@ class OllamaExecutor:
                         pending_err, checks_passed, failed_check_edits = _check_finish_gates(
                             request,
                             edits=edits,
+                            code_edits=code_edits,
                             checks_passed=checks_passed,
                             failed_check_edits=failed_check_edits,
                             deadline=deadline,
@@ -345,6 +365,7 @@ class OllamaExecutor:
                             messages.append({"role": "user", "content": pending_err})
                             continue
                     return ExecutionResult(exit_code=0, usage=usage, summary=_tail(texts))
+                empty_turns = 0
 
                 finished = False
                 for call in tool_calls:
@@ -376,6 +397,7 @@ class OllamaExecutor:
                             gate_err, checks_passed, failed_check_edits = _check_finish_gates(
                                 request,
                                 edits=edits,
+                                code_edits=code_edits,
                                 checks_passed=checks_passed,
                                 failed_check_edits=failed_check_edits,
                                 deadline=deadline,
@@ -397,6 +419,7 @@ class OllamaExecutor:
                         if name in ("write_file", "edit_file") and not output.startswith("error:"):
                             edits += 1
                             if _str_arg(args, "path") != request.ticket.spec_path:
+                                code_edits += 1
                                 checks_passed = False
                                 failed_check_edits = None
                         elif name == "run_command":
@@ -432,15 +455,34 @@ def _has_review_verdict(text: str) -> bool:
     return False
 
 
+def _feedback_requires_edits(feedback: str) -> bool:
+    return feedback.lstrip().startswith(_EDIT_REQUIRED_FEEDBACK_PREFIXES)
+
+
 def _check_finish_gates(
     request: ExecutionRequest,
     *,
     edits: int,
+    code_edits: int = 0,
     checks_passed: bool,
     failed_check_edits: int | None,
     deadline: float,
     idle_timeout_s: int,
 ) -> tuple[str | None, bool, int | None]:
+    if (
+        request.phase == Phase.IMPLEMENT
+        and request.ticket.kind == TicketKind.IMPLEMENT
+        and code_edits == 0
+        and _feedback_requires_edits(request.ticket.feedback)
+    ):
+        return (
+            "error: cannot finish — you have not edited any code or test file yet, "
+            "even though the previous attempt was rejected. Read the reviewer/verification feedback "
+            "carefully, edit the relevant source and test files to address EVERY point, re-run checks, "
+            "then call finish again.",
+            False,
+            failed_check_edits,
+        )
     if spec_err := _finish_spec_error(request):
         return spec_err, checks_passed, failed_check_edits
     if not request.checks or checks_passed:
