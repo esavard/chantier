@@ -20,15 +20,31 @@ from pathlib import Path
 
 from chantier.domain.model import Ticket
 
-# Agent tool and runtime cache artifacts that must never reach a deliverable.
+# Agent tool, build, and runtime cache artifacts that must never reach a deliverable
+# as untracked files. Already-tracked lockfiles in a repo are unaffected by git exclude.
 EXCLUDES = (
     ".chantier-prompt.md",
     "__pycache__/",
     "*.py[cod]",
     ".pytest_cache/",
     ".import_linter_cache/",
+    ".ruff_cache/",
+    ".mypy_cache/",
+    ".coverage",
+    "htmlcov/",
     ".venv/",
     "node_modules/",
+    "dist/",
+    "build/",
+    ".vite/",
+    ".svelte-kit/",
+    ".next/",
+    "coverage/",
+    "*.tsbuildinfo",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "uv.lock",
 )
 IDENTITY = ("-c", "user.name=chantier", "-c", "user.email=chantier@localhost")
 

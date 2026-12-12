@@ -12,7 +12,12 @@ from chantier.application.ports import CommandRunner, Workspace
 from chantier.application.supervisor import scope_violations
 from chantier.domain.model import ProjectSettings, Stage, Ticket, TicketKind
 from chantier.domain.workflow import find_cycle
-from chantier.specs import normalized_spec_hash, parse_spec
+from chantier.specs import (
+    index_python_contracts,
+    lint_spec_contracts,
+    normalized_spec_hash,
+    parse_spec,
+)
 
 OUTPUT_TAIL = 4000
 
@@ -111,17 +116,24 @@ def _verify_plan(
         verdict.failures.append("a plan may only add specs; also changed: " + ", ".join(others))
 
     docs = []
+    specs_by_stem: dict[str, str] = {}
     for path in new_specs:
         text = workspace.read_file(worktree, path) or ""
-        doc = parse_spec(Path(path).stem, text)
+        stem = Path(path).stem
+        doc = parse_spec(stem, text)
         docs.append(doc)
+        specs_by_stem[stem] = text
         if not doc.checkboxes:
             verdict.failures.append(f"{path}: no checkbox requirements")
     known = {d.stem for d in docs}
     for d in docs:
         for dep in d.depends_on:
-            if dep not in known and workspace.read_file(worktree, f"{specs_dir}{dep}.md") is None:
-                verdict.failures.append(f"{d.stem}: depends on unknown spec {dep}")
+            if dep not in known:
+                dep_text = workspace.read_file(worktree, f"{specs_dir}{dep}.md")
+                if dep_text is None:
+                    verdict.failures.append(f"{d.stem}: depends on unknown spec {dep}")
+                else:
+                    specs_by_stem[dep] = dep_text
     graph = [
         Ticket(id=d.stem, project="", kind=TicketKind.IMPLEMENT, title=d.title, spec_path="",
                stage=Stage.DRAFT, depends_on=d.depends_on)
@@ -129,3 +141,7 @@ def _verify_plan(
     ]
     if cycle := find_cycle(graph):
         verdict.failures.append("dependency cycle: " + " -> ".join(cycle))
+
+    contracts = index_python_contracts(worktree)
+    for issue in lint_spec_contracts(specs_by_stem, contracts):
+        verdict.warnings.append(f"contract lint: {issue}")

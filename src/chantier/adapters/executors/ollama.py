@@ -26,6 +26,7 @@ DEFAULT_NUM_CTX = 32768
 DEFAULT_MAX_TURNS = 150
 DEFAULT_TEMPERATURE = 0.2
 MAX_EMPTY_TURNS = 3
+MAX_SCOPE_REFUSALS_PER_PATH = 3
 _EDIT_REQUIRED_FEEDBACK_PREFIXES = (
     "The reviewer requested changes:",
     "Rejected at the merge gate",
@@ -253,6 +254,7 @@ class OllamaExecutor:
         edits = 0
         code_edits = 0
         empty_turns = 0
+        scope_refusals: dict[str, int] = {}
         checks_passed = False
         failed_check_edits: int | None = None
         last_prompt_tokens = 0
@@ -379,7 +381,7 @@ class OllamaExecutor:
                     raw_args = fn.get("arguments")
                     args, parse_err = _decode_arguments(raw_args)
 
-                    args_json = json.dumps(args if parse_err is None else raw_args, sort_keys=True)[:300]
+                    args_json = _format_logged_args(args, raw_args, parse_err)
                     tool_line = f"tool {name} {args_json}"
                     observed_line = f"tool {name} [rev={edits}] {args_json}" if name == "run_command" else tool_line
                     log.write(tool_line + "\n")
@@ -427,6 +429,19 @@ class OllamaExecutor:
                                 code_edits += 1
                                 checks_passed = False
                                 failed_check_edits = None
+                        elif name in ("write_file", "edit_file") and output.startswith("error: refusing to modify "):
+                            refused = _str_arg(args, "path").strip().lstrip("./") or "(unknown)"
+                            scope_refusals[refused] = scope_refusals.get(refused, 0) + 1
+                            if scope_refusals[refused] >= MAX_SCOPE_REFUSALS_PER_PATH:
+                                log.write(f"  -> {output[:1200].rstrip()}\n")
+                                log.flush()
+                                return _killed(
+                                    log,
+                                    usage,
+                                    texts,
+                                    f"repeatedly attempted to modify out-of-scope file '{refused}' "
+                                    "(possible contract mismatch with spec)",
+                                )
                         elif name == "run_command":
                             cmd = _str_arg(args, "command").strip()
                             if len(request.checks) == 1 and cmd == request.checks[0].strip() and output.startswith("exit 0\n"):
@@ -449,6 +464,38 @@ class OllamaExecutor:
             msg = f"ollama exceeded {self.max_turns} turns without finishing"
             log.write(f"\n[chantier] {msg}\n")
             return ExecutionResult(exit_code=1, usage=usage, summary=_tail([*texts, msg]))
+
+
+def _format_logged_args(args: dict[str, Any], raw_args: Any, parse_err: str | None) -> str:
+    """Format tool args for logging with `path`/`command` first so UI parsers never lose them."""
+    if parse_err is not None:
+        return json.dumps(raw_args, sort_keys=True)[:300]
+    ordered: dict[str, Any] = {}
+    priority = ("path", "command", "start_line", "end_line", "max_depth", "timeout_s")
+    for key in priority:
+        if key in args:
+            ordered[key] = _summarize_logged_value(key, args[key])
+    for key in sorted(args):
+        if key not in ordered:
+            ordered[key] = _summarize_logged_value(key, args[key])
+    rendered = json.dumps(ordered)
+    if len(rendered) <= 300:
+        return rendered
+    compact: dict[str, Any] = {}
+    for key in priority:
+        if key in args:
+            val = args[key]
+            compact[key] = val[:160] + "..." if isinstance(val, str) and len(val) > 160 else val
+    return json.dumps(compact)[:300]
+
+
+def _summarize_logged_value(key: str, val: Any) -> Any:
+    if not isinstance(val, str):
+        return val
+    limit = 60 if key in ("content", "old_text", "new_text") else 160
+    if len(val) <= limit:
+        return val
+    return f"{val[:limit]}... ({len(val)} chars)"
 
 
 def _has_review_verdict(text: str) -> bool:
@@ -734,8 +781,9 @@ def _check_write_scope(workdir: Path, rel_path: str, allowed_write_paths: tuple[
         allowed = ", ".join(allowed_write_paths)
         return (
             f"error: refusing to modify '{rel_posix}' — outside the spec's declared scope "
-            f"(allowed: {allowed}). Do not edit existing files outside scope; adapt your code "
-            "inside the declared modules/paths instead."
+            f"(allowed: {allowed}). Do NOT retry editing this file. Inspect its existing public API and "
+            "adapt your in-scope code instead, or if the spec genuinely requires a missing contract in this "
+            "out-of-scope file, leave the affected checkbox unticked with 'NOT DONE: spec disagrees with code: <what>'."
         )
     return None
 

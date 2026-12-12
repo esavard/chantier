@@ -20,6 +20,9 @@ from chantier.application.metrics import build_report
 from chantier.application.scheduler import DRAIN_FLAG
 from chantier.bootstrap import App, build, build_benchmarker
 from chantier.cli import views
+from chantier.domain.model import Stage, Ticket, TicketKind
+from chantier.domain.workflow import find_cycle
+from chantier.specs import index_python_contracts, lint_spec_contracts, parse_spec
 
 console = Console()
 EXAMPLE_CONFIG = Path(__file__).resolve().parent.parent / "config.example.yaml"
@@ -58,6 +61,9 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("project", nargs="?")
     sp = cmd("plan", cmd_plan, "greenfield: ask the planner to turn the blueprint into specs")
     sp.add_argument("project")
+    sp = cmd("lint-specs", cmd_lint_specs, "check specs for dependency, naming, and code contract mismatches")
+    sp.add_argument("target", help="registered project name or local repository directory")
+    sp.add_argument("--specs-dir", default="", help="override specs directory relative to repository root")
     sp = cmd("board", cmd_board, "kanban of tickets")
     sp.add_argument("project", nargs="?")
     sp.add_argument("--watch", action="store_true", help="refresh every few seconds")
@@ -164,6 +170,57 @@ def cmd_plan(args) -> int:
     ticket = build().board.request_plan(args.project)
     console.print(f"Plan ticket {ticket.id} created ({ticket.stage.value}).")
     return 0
+
+
+def cmd_lint_specs(args) -> int:
+    target_path = Path(args.target).expanduser()
+    if target_path.is_dir():
+        repo_root = target_path.resolve()
+        specs_dir = args.specs_dir or "docs/specs"
+    else:
+        app = build()
+        settings = app.board.settings(args.target)
+        repo_root = Path(settings.repo).expanduser().resolve()
+        if not repo_root.is_dir():
+            raise BoardError(f"lint-specs requires a local repository directory (got '{settings.repo}')")
+        specs_dir = args.specs_dir or settings.specs_dir
+
+    specs_root = repo_root / specs_dir
+    if not specs_root.is_dir():
+        raise BoardError(f"specs directory not found: {specs_root}")
+    spec_files = sorted(specs_root.glob("spec_*.md"))
+    if not spec_files:
+        console.print(f"No spec_*.md files found under {specs_root}.")
+        return 0
+
+    specs_by_stem = {p.stem: p.read_text(encoding="utf-8", errors="replace") for p in spec_files}
+    docs = [parse_spec(stem, text) for stem, text in specs_by_stem.items()]
+    known = {d.stem for d in docs}
+    issues: list[str] = []
+    for doc in docs:
+        if not doc.checkboxes:
+            issues.append(f"{doc.stem}: no checkbox requirements")
+        for dep in doc.depends_on:
+            if dep not in known:
+                issues.append(f"{doc.stem}: depends on unknown spec {dep}")
+    graph = [
+        Ticket(id=d.stem, project="", kind=TicketKind.IMPLEMENT, title=d.title, spec_path="",
+               stage=Stage.DRAFT, depends_on=d.depends_on)
+        for d in docs
+    ]
+    if cycle := find_cycle(graph):
+        issues.append("dependency cycle: " + " -> ".join(cycle))
+
+    contracts = index_python_contracts(repo_root)
+    issues.extend(lint_spec_contracts(specs_by_stem, contracts))
+
+    if not issues:
+        console.print(f"[green]OK[/] {len(spec_files)} spec(s) checked against {len(contracts)} indexed class(es).")
+        return 0
+    console.print(f"[yellow]{len(issues)} issue(s)[/] across {len(spec_files)} spec(s):")
+    for item in issues:
+        console.print(f"  - {item}")
+    return 1
 
 
 def cmd_approve(args) -> int:

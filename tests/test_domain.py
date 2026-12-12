@@ -151,3 +151,20 @@ def test_scope_violations():
     changed = ["lib/history/model.dart", "lib/app.dart", "test/history_test.dart", "pubspec.yaml"]
     assert scope_violations(changed, ("lib/history/", "lib/app.dart"), ("test/",)) == ["pubspec.yaml"]
     assert scope_violations(changed, (), ("test/",)) == []
+
+
+def test_scope_violations_allows_sibling_lockfiles_of_in_scope_manifests():
+    changed = [
+        "frontend/package.json",
+        "frontend/package-lock.json",
+        "pyproject.toml",
+        "uv.lock",
+        "other/package-lock.json",
+    ]
+    violations = scope_violations(changed, ("frontend/package.json", "pyproject.toml"), ())
+    assert violations == ["other/package-lock.json"]
+
+    # Lockfiles remain disallowed when their manifest is NOT in scope.
+    assert scope_violations(["frontend/package-lock.json"], ("frontend/src/",), ()) == [
+        "frontend/package-lock.json"
+    ]

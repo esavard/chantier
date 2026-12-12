@@ -47,12 +47,14 @@ Group aggregates into **bounded contexts** when the language changes (the same w
 
 Check before moving on: every command publishes at least one event; every event is either read by a policy or a read model, or explicitly justified; every read model is shown by some UI.
 
-## Phase 3 - Stack and constraints
+## Phase 3 - Stack, naming, and shared port contracts
 
 1. **Technical stack**: language, framework, persistence, test runner. Confirm versions against the repo if one exists.
 2. **Technical constraints**: offline/online, backend or not, platforms, data that must stay local, performance numbers.
 3. **Project structure**: the folder for each kind of node (domain, events, commands, policies, read models, infrastructure, UI, tests). This becomes the specs' declared paths, so it must be concrete.
-4. **Testing stance**: BDD (Given/When/Then) for domain behavior, unit tests with mocked infrastructure for technical components, nothing for pure scaffolding. Confirm or adjust.
+4. **Naming convention**: confirm the exact canonical prefix rule (`A_`, `C_`, `E_`, `DE_`, `P_`, `R_`, `RM_`, `DB_`, `UI_` or project-specific equivalent) and record that every spec MUST use these canonical names verbatim without unprefixed aliases.
+5. **Shared port contracts**: for every port (`R_*`) shared across multiple specs (repositories, storage, external/AI providers), record its canonical operation names (e.g. `R_LLMProvider`: `complete`, `stream`; `R_TaskRepo`: `save_task`, `get_task`, `list_tasks`) so the planner uses identical method names in both defining and consuming specs.
+6. **Testing stance**: BDD (Given/When/Then) for domain behavior, unit tests with mocked infrastructure for technical components, nothing for pure scaffolding. Confirm or adjust.
 
 ## Phase 4 - Write `docs/blueprint.md`
 
@@ -78,6 +80,12 @@ Use this structure. Telegraphic style; every identifier exact.
 
 ## Project Structure
 <tree with one folder per node kind, comment = node prefixes it holds>
+
+## Naming Convention
+- Prefixes are mandatory and canonical across all specs and code: `C_` command, `A_` aggregate, `E_` entity, `DE_` domain event, `P_` policy, `R_` port/repository, `RM_` read model, `DB_` infrastructure, `UI_` UI component/page. Never drop prefixes or introduce unprefixed aliases.
+
+## Shared Port Contracts
+- `<R_PortName>`: `<op_one>`, `<op_two>` — <one-line role>
 
 ## Bounded Contexts
 - **<Context>**: <one line on its language and responsibility>
@@ -108,11 +116,11 @@ Then present the whole file, call out every answer you inferred rather than aske
 ## Phase 5 - Hand-off
 
 1. Tell the user to commit the blueprint on the base branch: `git add docs/blueprint.md && git commit -m "docs: blueprint"`. Never commit yourself.
-2. Next step, in the factory: `chantier plan <project>`. The planner proposes the specs on a branch; the user reviews them at the merge gate, then the factory implements them in dependency order.
+2. Next step, in the factory: `chantier plan <project>`. The planner proposes the specs on a branch; run `chantier lint-specs <project>` (or review warnings at the merge gate) to catch cross-spec contract drift before approving, then the factory implements them in dependency order.
 3. Later features on the same project do not come back here: they go through `spec-interview`, exactly like a brownfield project.
 
 ## Guardrails
 
 - Never write the blueprint before the event storming has covered every action of the core loop.
-- Never put implementation details (class names, method signatures, libraries beyond the stack) in the domain model: they belong to the specs and the code.
+- Keep **Shared Port Contracts** at operation-name level only (no parameter types or implementation libraries): exact signatures belong in the defining spec and the code.
 - Never commit, branch or push.

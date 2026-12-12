@@ -20,6 +20,7 @@ import yaml
 from chantier.domain.economics import EnergyModel, Price
 from chantier.domain.model import Gates, GateMode, Phase, ProjectSettings, Ticket, TicketKind, Tier
 from chantier.domain.routing import ExecutorSpec, RoutingPolicy
+from chantier.specs import build_contract_context, parse_spec
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
 BUILTIN_PACKS = PACKAGE_DIR / "packs"
@@ -162,9 +163,15 @@ class PromptLibrary:
         raise ConfigError(f"prompt template '{name}' not found")
 
     def __call__(self, ticket: Ticket, phase: Phase, worktree: Path) -> str:
-        return self.render(ticket, self.config.projects[ticket.project], phase)
+        return self.render(ticket, self.config.projects[ticket.project], phase, worktree=worktree)
 
-    def render(self, ticket: Ticket, settings: ProjectSettings, phase: Phase) -> str:
+    def render(
+        self,
+        ticket: Ticket,
+        settings: ProjectSettings,
+        phase: Phase,
+        worktree: Path | None = None,
+    ) -> str:
         feedback = ""
         if ticket.feedback and phase != Phase.REVIEW:
             feedback = (f"\nThis is attempt {ticket.attempt + 1}. Fix what the factory reported on the "
@@ -177,6 +184,18 @@ class PromptLibrary:
                 + "; ".join(f"`{c}`" for c in settings.checks)
                 + "\n"
             )
+        contracts = ""
+        if (
+            worktree is not None
+            and phase == Phase.IMPLEMENT
+            and ticket.kind == TicketKind.IMPLEMENT
+            and ticket.spec_path
+        ):
+            spec_file = worktree / ticket.spec_path
+            if spec_file.is_file():
+                spec_text = spec_file.read_text(encoding="utf-8", errors="replace")
+                doc = parse_spec(spec_file.stem, spec_text)
+                contracts = build_contract_context(worktree, spec_text, scope_paths=doc.scope_paths)
         values = {
             "spec_path": ticket.spec_path,
             "specs_dir": settings.specs_dir,
@@ -185,6 +204,7 @@ class PromptLibrary:
             "today": date.today().isoformat(),
             "feedback_section": feedback,
             "checks_section": checks,
+            "contracts_section": contracts,
         }
         return self.template(ticket.project, phase.value).format_map(_Defaulting(values))
 

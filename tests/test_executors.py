@@ -984,3 +984,93 @@ def test_ollama_executor_blocks_out_of_scope_writes_in_real_time(tmp_path: Path,
     tool_msgs = [m for m in server.chat_requests[1]["messages"] if m.get("role") == "tool"]
     assert "outside the spec's declared scope" in tool_msgs[0]["content"]
     assert "outside the spec's declared scope" in tool_msgs[1]["content"]
+
+
+def test_ollama_executor_fails_fast_on_repeated_out_of_scope_writes(tmp_path: Path, monkeypatch):
+    work = tmp_path / "work"
+    (work / "src" / "ports").mkdir(parents=True)
+    (work / "docs" / "specs").mkdir(parents=True)
+    forbidden = work / "src" / "ports" / "providers.py"
+    forbidden.write_text("class R_LLMProvider:\n    pass\n", encoding="utf-8")
+    spec_file = work / "docs" / "specs" / "s.md"
+    spec_file.write_text("# Spec\n\n- [ ] done\n", encoding="utf-8")
+
+    # Model tries 3 times to modify the same out-of-scope file across turns.
+    turns = [
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"c{i}", "function": {"name": "edit_file", "arguments": {
+                    "path": "src/ports/providers.py",
+                    "old_text": "pass",
+                    "new_text": f"def complete_json_{i}(self): pass",
+                }}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 40, "eval_count": 10},
+        ]
+        for i in range(4)
+    ]
+    req = ExecutionRequest(
+        ticket=Ticket(
+            id="demo/s", project="demo", kind=TicketKind.IMPLEMENT, title="t", spec_path="docs/specs/s.md",
+            approved_spec_sha=normalized_spec_hash(spec_file.read_text(encoding="utf-8")),
+        ),
+        phase=Phase.IMPLEMENT,
+        workdir=work,
+        prompt="Implement inside src/app/cmd.py",
+        log_path=tmp_path / "scope-failfast.log",
+        allowed_write_paths=("src/app/cmd.py", "docs/specs"),
+    )
+    with _FakeOllamaServer(turns) as server:
+        monkeypatch.setenv("OLLAMA_API_BASE", server.url)
+        ex = OllamaExecutor(ExecutorSpec(name="ollama", adapter="ollama", tier=Tier.LOCAL, model="qwen3-coder:30b"))
+        result = ex.execute(req, lambda line: None)
+
+    assert result.exit_code == 1
+    assert result.killed_reason is not None
+    assert "src/ports/providers.py" in result.killed_reason
+    assert "possible contract mismatch" in result.killed_reason
+    assert len(server.chat_requests) == 3
+    assert forbidden.read_text(encoding="utf-8") == "class R_LLMProvider:\n    pass\n"
+
+
+def test_ollama_executor_logs_path_first_for_live_progress(tmp_path: Path, monkeypatch):
+    from chantier.api.progress import run_activity
+
+    work = tmp_path / "work"
+    (work / "docs" / "specs").mkdir(parents=True)
+    spec_file = work / "docs" / "specs" / "s.md"
+    spec_file.write_text("# Spec\n\n- [ ] done\n", encoding="utf-8")
+    big_content = "x = " + ("1 + " * 300) + "1\n"
+
+    turns = [
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "function": {"name": "write_file", "arguments": {
+                    "content": big_content, "path": "src/app/cmd.py",
+                }}},
+                {"id": "c2", "function": {"name": "edit_file", "arguments": {
+                    "new_text": "- [x] done", "old_text": "- [ ] done", "path": "docs/specs/s.md",
+                }}},
+                {"id": "c3", "function": {"name": "finish", "arguments": {"summary": "Done."}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 40, "eval_count": 10},
+        ],
+    ]
+    log_path = tmp_path / "progress.log"
+    req = ExecutionRequest(
+        ticket=Ticket(
+            id="demo/s", project="demo", kind=TicketKind.IMPLEMENT, title="t", spec_path="docs/specs/s.md",
+            approved_spec_sha=normalized_spec_hash(spec_file.read_text(encoding="utf-8")),
+        ),
+        phase=Phase.IMPLEMENT,
+        workdir=work,
+        prompt="Write src/app/cmd.py",
+        log_path=log_path,
+    )
+    with _FakeOllamaServer(turns) as server:
+        monkeypatch.setenv("OLLAMA_API_BASE", server.url)
+        ex = OllamaExecutor(ExecutorSpec(name="ollama", adapter="ollama", tier=Tier.LOCAL, model="qwen3-coder:30b"))
+        result = ex.execute(req, lambda line: None)
+
+    assert result.exit_code == 0
+    activity = run_activity(str(log_path))
+    assert "write_file app/cmd.py" in activity["recent"]
+    assert "edit_file specs/s.md" in activity["recent"]

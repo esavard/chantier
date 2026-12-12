@@ -16,9 +16,21 @@ import re
 from collections import Counter, deque
 from dataclasses import dataclass
 from fnmatch import fnmatch
+from pathlib import PurePosixPath
 
 _NOISE = re.compile(r"\d+(\.\d+)?|0x[0-9a-f]+|\s+", re.IGNORECASE)
 _WHITESPACE = re.compile(r"\s+")
+
+# Lockfiles generated automatically alongside package manifests in the same directory.
+_MANIFEST_LOCKFILES: dict[str, tuple[str, ...]] = {
+    "package.json": ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"),
+    "pyproject.toml": ("uv.lock", "poetry.lock", "pdm.lock"),
+    "Cargo.toml": ("Cargo.lock",),
+    "go.mod": ("go.sum",),
+    "Gemfile": ("Gemfile.lock",),
+    "composer.json": ("composer.lock",),
+    "pubspec.yaml": ("pubspec.lock",),
+}
 
 
 @dataclass
@@ -60,11 +72,28 @@ def scope_violations(changed: list[str], scope_paths: tuple[str, ...], allow: tu
     """Changed files outside the spec's declared modules/paths (its blast radius).
 
     A spec that declares no paths has no measurable scope: nothing is reported.
+    Sibling lockfiles (e.g. `frontend/package-lock.json` when `frontend/package.json`
+    is in scope) are automatically permitted alongside their manifest.
     """
     if not scope_paths:
         return []
-    allowed = tuple(p.rstrip("/") for p in (*scope_paths, *allow))
+    lockfiles = _sibling_lockfiles(scope_paths)
+    allowed = tuple(p.rstrip("/") for p in (*scope_paths, *lockfiles, *allow))
     return [f for f in changed if not any(_within(f, p) for p in allowed)]
+
+
+def _sibling_lockfiles(scope_paths: tuple[str, ...]) -> tuple[str, ...]:
+    extra: list[str] = []
+    for raw in scope_paths:
+        cleaned = raw.rstrip("/")
+        path = PurePosixPath(cleaned)
+        locks = _MANIFEST_LOCKFILES.get(path.name)
+        if not locks:
+            continue
+        parent = "" if str(path.parent) == "." else f"{path.parent.as_posix()}/"
+        for lock in locks:
+            extra.append(f"{parent}{lock}")
+    return tuple(extra)
 
 
 def _within(path: str, scope: str) -> bool:
