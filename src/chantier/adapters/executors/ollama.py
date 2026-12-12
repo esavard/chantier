@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 
 from chantier.adapters.executors.process import kill_process
 from chantier.application.ports import ExecutionRequest, ExecutionResult, LineObserver, ModelProbeResult
+from chantier.application.supervisor import scope_violations
 from chantier.domain.model import Phase, TicketKind, Usage
 from chantier.domain.routing import ExecutorSpec
 from chantier.specs import normalized_spec_hash, parse_spec
@@ -417,7 +418,8 @@ class OllamaExecutor:
                     else:
                         output = _dispatch_tool(
                             name, args, request.workdir,
-                            deadline=deadline, idle_timeout_s=self.spec.idle_timeout_s, read_only=is_review,
+                            deadline=deadline, idle_timeout_s=self.spec.idle_timeout_s,
+                            read_only=is_review, allowed_write_paths=request.allowed_write_paths,
                         )
                         if name in ("write_file", "edit_file") and not output.startswith("error:"):
                             edits += 1
@@ -721,12 +723,39 @@ def _str_arg(args: dict[str, Any], key: str, default: str = "") -> str:
     return default if val is None else str(val)
 
 
+def _check_write_scope(workdir: Path, rel_path: str, allowed_write_paths: tuple[str, ...]) -> str | None:
+    if not allowed_write_paths:
+        return None
+    target, err = _resolve_workspace_path(workdir, rel_path)
+    if err or target is None:
+        return err or "error: invalid path"
+    rel_posix = target.relative_to(workdir.resolve()).as_posix()
+    if scope_violations([rel_posix], allowed_write_paths, ()):
+        allowed = ", ".join(allowed_write_paths)
+        return (
+            f"error: refusing to modify '{rel_posix}' — outside the spec's declared scope "
+            f"(allowed: {allowed}). Do not edit existing files outside scope; adapt your code "
+            "inside the declared modules/paths instead."
+        )
+    return None
+
+
 def _dispatch_tool(
-    name: str, args: dict[str, Any], workdir: Path, *, deadline: float, idle_timeout_s: int, read_only: bool = False
+    name: str,
+    args: dict[str, Any],
+    workdir: Path,
+    *,
+    deadline: float,
+    idle_timeout_s: int,
+    read_only: bool = False,
+    allowed_write_paths: tuple[str, ...] = (),
 ) -> str:
     try:
         if read_only and name in ("write_file", "edit_file"):
             return f"error: tool '{name}' is disabled during review"
+        if name in ("write_file", "edit_file"):
+            if scope_err := _check_write_scope(workdir, _str_arg(args, "path"), allowed_write_paths):
+                return scope_err
         if name == "list_files":
             return _tool_list_files(workdir, _str_arg(args, "path", "."), _int_arg(args, "max_depth", 4))
         if name == "read_file":

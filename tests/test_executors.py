@@ -927,3 +927,60 @@ def test_ollama_executor_nudges_empty_turn_and_requires_code_edit_after_rejectio
     # Turn 3 received the mandatory-edit rejection on the premature finish tool call
     tool_msgs = [m for m in server.chat_requests[2]["messages"] if m.get("role") == "tool"]
     assert "have not edited any code or test file" in tool_msgs[-1]["content"].lower()
+
+
+def test_ollama_executor_blocks_out_of_scope_writes_in_real_time(tmp_path: Path, monkeypatch):
+    work = tmp_path / "work"
+    (work / "src" / "domain").mkdir(parents=True)
+    (work / "docs" / "specs").mkdir(parents=True)
+    forbidden = work / "src" / "domain" / "existing.py"
+    forbidden.write_text("KEEP = True\n", encoding="utf-8")
+    spec_file = work / "docs" / "specs" / "s.md"
+    spec_file.write_text("# Spec\n\n- [ ] done\n", encoding="utf-8")
+
+    turns = [
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "function": {"name": "edit_file", "arguments": {
+                    "path": "src/domain/existing.py", "old_text": "KEEP = True", "new_text": "KEEP = False",
+                }}},
+                {"id": "c2", "function": {"name": "write_file", "arguments": {
+                    "path": "src/domain/new_extra.py", "content": "x = 1\n",
+                }}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 50, "eval_count": 10},
+        ],
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c3", "function": {"name": "write_file", "arguments": {
+                    "path": "src/app/cmd.py", "content": "OK = True\n",
+                }}},
+                {"id": "c4", "function": {"name": "edit_file", "arguments": {
+                    "path": "docs/specs/s.md", "old_text": "- [ ] done", "new_text": "- [x] done",
+                }}},
+                {"id": "c5", "function": {"name": "finish", "arguments": {"summary": "Stayed in scope."}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 80, "eval_count": 15},
+        ],
+    ]
+    req = ExecutionRequest(
+        ticket=Ticket(
+            id="demo/s", project="demo", kind=TicketKind.IMPLEMENT, title="t", spec_path="docs/specs/s.md",
+            approved_spec_sha=normalized_spec_hash(spec_file.read_text(encoding="utf-8")),
+        ),
+        phase=Phase.IMPLEMENT,
+        workdir=work,
+        prompt="Implement inside src/app/cmd.py",
+        log_path=tmp_path / "scope.log",
+        allowed_write_paths=("src/app/cmd.py", "tests/", "docs/specs", "NOTES.md"),
+    )
+    with _FakeOllamaServer(turns) as server:
+        monkeypatch.setenv("OLLAMA_API_BASE", server.url)
+        ex = OllamaExecutor(ExecutorSpec(name="ollama", adapter="ollama", tier=Tier.LOCAL, model="qwen3-coder:30b"))
+        result = ex.execute(req, lambda line: None)
+
+    assert result.exit_code == 0
+    assert forbidden.read_text(encoding="utf-8") == "KEEP = True\n"
+    assert not (work / "src" / "domain" / "new_extra.py").exists()
+    assert (work / "src" / "app" / "cmd.py").read_text(encoding="utf-8") == "OK = True\n"
+    tool_msgs = [m for m in server.chat_requests[1]["messages"] if m.get("role") == "tool"]
+    assert "outside the spec's declared scope" in tool_msgs[0]["content"]
+    assert "outside the spec's declared scope" in tool_msgs[1]["content"]

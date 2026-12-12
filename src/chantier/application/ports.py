@@ -70,6 +70,7 @@ class ExecutionRequest:
     prompt: str
     log_path: Path
     checks: tuple[str, ...] = ()
+    allowed_write_paths: tuple[str, ...] = ()  # non-empty when scope_mode == 'enforce'
 
 
 @dataclass

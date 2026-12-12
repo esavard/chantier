@@ -38,6 +38,7 @@ from chantier.domain.model import (
 )
 from chantier.domain.routing import RoutingPolicy
 from chantier.domain.workflow import RevisionConflict, unmet_dependencies
+from chantier.specs import parse_spec
 
 DRAIN_FLAG = "drain"
 EXECUTOR_MISSING_EXIT = 127
@@ -248,10 +249,20 @@ class Scheduler:
             model=executor.spec.model, phase=phase, attempt=ticket.attempt + 1,
             started_at=_now(), log_path=str(log_path),
         ))
+        allowed_write_paths: tuple[str, ...] = ()
+        if phase == Phase.IMPLEMENT and ticket.kind == TicketKind.IMPLEMENT and settings.scope_mode == "enforce":
+            spec_text = self.workspace.read_file(worktree, ticket.spec_path)
+            if spec_text:
+                doc = parse_spec(Path(ticket.spec_path).stem, spec_text)
+                if doc.scope_paths:
+                    allowed_write_paths = (
+                        *doc.scope_paths, *settings.scope_allow, settings.specs_dir, settings.notes_file
+                    )
         request = ExecutionRequest(
             ticket=ticket, phase=phase, workdir=worktree,
             prompt=self.prompts(ticket, phase, worktree), log_path=log_path,
             checks=settings.checks if phase == Phase.IMPLEMENT else (),
+            allowed_write_paths=allowed_write_paths,
         )
         observer = LoopDetector() if executor.spec.tier == Tier.LOCAL else (lambda line: None)
         result = executor.execute(request, observer)
