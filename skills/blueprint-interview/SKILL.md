@@ -32,6 +32,7 @@ The blueprint is the planner's only source of truth. Every node missing from the
 2. **Core loop**: the 3-7 things a user does, in their words. Each becomes a command or a query later.
 3. **Out of scope for v1**: ask directly; silence here is how scope creep happens.
 4. **Success criterion**: one observable result that says v1 works.
+5. **Visibility & license**: private/internal repo or open source (e.g., MIT, Apache-2.0)? Open-source projects get `LICENSE` and a concise `CONTRIBUTING.md` alongside `README.md`.
 
 ## Phase 2 - Event storming (the domain model)
 
@@ -71,6 +72,11 @@ Use this structure. Telegraphic style; every identifier exact.
 **Core loop:** <numbered list>
 **Out of scope (v1):** <list>
 **Success criterion:** <observable result>
+
+## Repository & License
+- **Visibility:** <private | open-source>
+- **License:** <none | MIT | Apache-2.0 | ...>
+- **Root docs:** `README.md` (always); `LICENSE` and `CONTRIBUTING.md` (when open-source)
 
 ## Technical Stack
 - <language / framework / persistence / test runner>
