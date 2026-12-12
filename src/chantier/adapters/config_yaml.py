@@ -171,8 +171,12 @@ class PromptLibrary:
                         f"previous attempt before anything else:\n{ticket.feedback}\n")
         checks = ""
         if settings.checks:
-            checks = "- The factory will run these checks; they must pass: " + "; ".join(
-                f"`{c}`" for c in settings.checks) + "\n"
+            checks = (
+                "- Run these exact check commands verbatim from the repository root "
+                "(do not prefix with `cd /...` or search for them with `which`/`find`); they must all exit 0: "
+                + "; ".join(f"`{c}`" for c in settings.checks)
+                + "\n"
+            )
         values = {
             "spec_path": ticket.spec_path,
             "specs_dir": settings.specs_dir,
