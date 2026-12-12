@@ -23,6 +23,9 @@ Decomposition rules (DDD / event-driven, small blast radius):
   - Use the exact canonical symbol names and prefixes from the blueprint and `CONVENTIONS.md` everywhere (e.g. always `A_ProofreadSession`, `E_CorrectionItem`, `R_LLMProvider` — never drop prefixes or invent aliases in later specs).
   - Whenever an early spec defines a shared port (`R_*`) or aggregate (`A_*`), explicitly list every public method name it exposes in `Scope` or `Requirements`.
   - Whenever a later spec calls a method on a port or aggregate defined in an earlier spec (or in existing code), cross-check that exact method name against the defining spec/code and ONLY reference methods declared there. If a consumer spec needs a new method on a port defined in an earlier spec of this plan, add that method to the defining spec rather than inventing a new name downstream.
+- Composition-root & UI wiring integrity (prevents mocks hiding broken real wiring):
+  - API/container specs MUST require at least one integration test exercising the **real default composition root** (mocking only the lowest HTTP/socket transport boundary, not bypassing adapter/policy wiring) to prove dynamic user configuration (e.g. custom base URLs, active session state) flows into every adapter and policy, and that external/provider errors map to structured non-500 HTTP responses.
+  - UI specs that introduce a status read model, refresh helper, or manual trigger endpoint (e.g. index status, reindex, provider settings) MUST explicitly require wiring them in the root UI shell (`App`) — including initial load, post-action refresh, an actionable user trigger when applicable, and visible error feedback (never silently swallowed).
 - Every requirement is a testable checkbox with an acceptance condition (`input -> exact expected result`). Reject vague words ("properly", "e.g.", "or").
 
 Each spec follows this structure exactly (the factory parses the bold fields):
