@@ -92,8 +92,8 @@ def metrics(report: MetricsReport) -> Group:
         ("frontier spend", f"${s.frontier_spend_usd:.2f}"),
         ("local runs", f"{s.local_runs} of {s.local_runs + s.frontier_runs} ({s.local_share:.0%})"),
         ("local tokens", f"{s.local_tokens:,}"),
-        (f"local work valued at {report.reference_model}", f"${s.local_value_usd:.2f}"),
-        ("local work redone on the frontier (waste)", f"${s.local_waste_usd:.2f}"),
+        (f"local work valued at {report.reference_model} (notional)", f"${s.local_value_usd:.2f}"),
+        (f"discarded local equiv. at {report.reference_model} (escalated)", f"${s.local_waste_usd:.2f}"),
         ("local energy", f"${s.energy_usd:.2f}"),
         ("estimated savings", f"${s.estimated_savings_usd:.2f}"),
     ]:
@@ -102,8 +102,12 @@ def metrics(report: MetricsReport) -> Group:
     for e in report.by_executor:
         per.add_row(e.executor, e.tier.value, str(e.runs), str(e.succeeded), f"{e.tokens:,}",
                     f"{e.cost_usd:.2f}", f"{e.seconds / 60:.0f} min")
-    note = Text("Estimate: a frontier model might have needed fewer tokens than the local one. "
-                "Only successful local runs on tickets that never escalated count as savings.", style="dim")
+    note = Text(
+        "Note: notional local values price Ollama tokens at the reference frontier model's rates "
+        "(not real spend — local runs only cost electricity). Only successful local runs on tickets "
+        "that never escalated count toward estimated savings.",
+        style="dim",
+    )
     return Group(Panel(summary, title="Cost and savings"), per, note)
 
 

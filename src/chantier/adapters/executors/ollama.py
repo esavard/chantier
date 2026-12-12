@@ -258,6 +258,7 @@ class OllamaExecutor:
         checks_passed = False
         failed_check_edits: int | None = None
         last_prompt_tokens = 0
+        cached_prefix_tokens = 0
         started = last_activity = time.monotonic()
         deadline = started + self.spec.timeout_s
         is_review = request.phase == Phase.REVIEW
@@ -281,6 +282,7 @@ class OllamaExecutor:
                 if last_prompt_tokens >= int(self.num_ctx * COMPACT_THRESHOLD_RATIO):
                     compacted = _compact_messages(messages, keep_recent=COMPACT_KEEP_RECENT)
                     if compacted:
+                        cached_prefix_tokens = 0
                         log.write(f"[chantier] compacted {compacted} older items (prompt_tokens={last_prompt_tokens})\n")
                         log.flush()
 
@@ -303,6 +305,7 @@ class OllamaExecutor:
                         idle_timeout_s=self.spec.idle_timeout_s,
                         last_activity=last_activity,
                         total_timeout_s=self.spec.timeout_s,
+                        cached_prefix_tokens=cached_prefix_tokens,
                     )
                 except HTTPError as exc:
                     detail = _read_http_error(exc)
@@ -318,6 +321,7 @@ class OllamaExecutor:
 
                 if kill_reason:
                     return _killed(log, usage, texts, kill_reason)
+                cached_prefix_tokens = last_prompt_tokens
 
                 assistant_msg: dict[str, Any] = {"role": "assistant", "content": content}
                 if tool_calls:
@@ -687,6 +691,7 @@ def _stream_chat(
     idle_timeout_s: int,
     last_activity: float,
     total_timeout_s: int,
+    cached_prefix_tokens: int = 0,
 ) -> tuple[str, list[dict[str, Any]], float, str | None, int]:
     req = urllib.request.Request(
         url,
@@ -717,7 +722,10 @@ def _stream_chat(
                 tool_calls.extend(calls)
             if chunk.get("done"):
                 prompt_tokens = int(chunk.get("prompt_eval_count") or 0)
-                cached = int(chunk.get("prompt_eval_cached_count") or 0)
+                if chunk.get("prompt_eval_cached_count") is not None:
+                    cached = int(chunk["prompt_eval_cached_count"])
+                else:
+                    cached = min(prompt_tokens, cached_prefix_tokens)
                 usage.input_tokens += max(0, prompt_tokens - cached)
                 usage.cache_read_tokens += cached
                 usage.output_tokens += int(chunk.get("eval_count") or 0)

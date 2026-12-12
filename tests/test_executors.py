@@ -1074,3 +1074,54 @@ def test_ollama_executor_logs_path_first_for_live_progress(tmp_path: Path, monke
     activity = run_activity(str(log_path))
     assert "write_file app/cmd.py" in activity["recent"]
     assert "edit_file specs/s.md" in activity["recent"]
+
+
+def test_ollama_executor_estimates_prefix_cache_and_resets_on_compaction(tmp_path: Path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "big.txt").write_text("line\n" * 100, encoding="utf-8")
+
+    turns = [
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "function": {"name": "read_file", "arguments": {"path": "big.txt"}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 300, "eval_count": 10},
+        ],
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c2", "function": {"name": "list_files", "arguments": {"path": "."}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 500, "eval_count": 10},
+        ],
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c3", "function": {"name": "list_files", "arguments": {"path": "."}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 650, "eval_count": 10},
+        ],
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c4", "function": {"name": "write_file", "arguments": {"path": "out.txt", "content": "ok\n"}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 800, "eval_count": 10},
+        ],
+        [
+            {"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c5", "function": {"name": "list_files", "arguments": {"path": "."}}},
+            ]}, "done": True, "done_reason": "stop", "prompt_eval_count": 400, "eval_count": 10},
+        ],
+        [
+            {"message": {"role": "assistant", "content": "Done."}, "done": True,
+             "done_reason": "stop", "prompt_eval_count": 520, "eval_count": 15},
+        ],
+    ]
+    with _FakeOllamaServer(turns) as server:
+        monkeypatch.setenv("OLLAMA_API_BASE", server.url)
+        ex = OllamaExecutor(ExecutorSpec(
+            name="ollama", adapter="ollama", tier=Tier.LOCAL, model="qwen3-coder:30b",
+            args=("--num-ctx", "1000"),
+        ))
+        result = ex.execute(_ollama_request(work), lambda line: None)
+
+    assert result.exit_code == 0
+    assert "compacted 1 older items" in (tmp_path / "run.log").read_text(encoding="utf-8")
+    # Turn 0: 300 in / 0 cache; Turn 1: 200 in / 300 cache; Turn 2: 150 in / 500 cache;
+    # Turn 3: 150 in / 650 cache; compaction resets prefix; Turn 4: 400 in / 0 cache; Turn 5: 120 in / 400 cache.
+    assert (result.usage.input_tokens, result.usage.cache_read_tokens, result.usage.output_tokens) == (1320, 1850, 65)

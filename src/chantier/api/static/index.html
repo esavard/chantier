@@ -22,8 +22,20 @@
   header .muted { color: var(--muted); }
   select { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
   .strip { display: flex; gap: 24px; padding: 12px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; align-items: center; }
+  .stat { position: relative; }
   .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
   .stat small { color: var(--muted); }
+  .stat[data-tip] { cursor: help; }
+  .stat[data-tip] small { border-bottom: 1px dotted var(--muted); }
+  .stat[data-tip]::after {
+    content: attr(data-tip);
+    position: absolute; left: 0; top: calc(100% + 8px); z-index: 30;
+    width: max-content; max-width: 280px; padding: 8px 10px; border-radius: 6px;
+    background: var(--ink); color: var(--bg); font-size: 12px; line-height: 1.4;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .2);
+    opacity: 0; pointer-events: none; transform: translateY(-2px); transition: opacity .15s ease, transform .15s ease;
+  }
+  .stat[data-tip]:hover::after, .stat[data-tip]:focus-visible::after { opacity: 1; transform: translateY(0); }
   .overall { min-width: 170px; }
   .overall .segbar { display: flex; height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: 5px; }
   .overall .seg-done { background: var(--ok); }
@@ -236,6 +248,8 @@ function renderMetrics(m, tickets) {
     const running = activeTickets.filter(t => t.stage === "running" || t.stage === "reviewing").length;
     const pct = Math.round((done / total) * 100);
     const d = el("div", "stat overall");
+    d.dataset.tip = "Completed tickets out of non-cancelled tickets on the board (green: done, orange: awaiting merge, blue: active).";
+    d.tabIndex = 0;
     d.append(el("b", null, `${done} / ${total} (${pct}%)`), el("small", null, "board progress"));
     const bar = el("div", "segbar");
     const seg = (cls, n) => { const s = el("div", cls); s.style.width = ((n / total) * 100) + "%"; return s; };
@@ -247,13 +261,25 @@ function renderMetrics(m, tickets) {
   }
   if (!m) { strip.append(el("span", "empty", "Metrics need a reference model in pricing.")); return; }
   const s = m.savings;
-  const stats = [["frontier spend", money(s.frontier_spend_usd)],
-                 ["local share of runs", Math.round(s.local_share * 100) + "%"],
-                 ["estimated savings", money(s.estimated_savings_usd)],
-                 ["redone on frontier", money(s.local_waste_usd)],
-                 ["local energy", money(s.energy_usd)]];
-  for (const [label, value] of stats) {
-    const d = el("div", "stat"); d.append(el("b", null, value), el("small", null, label)); strip.append(d);
+  const ref = m.reference_model || "reference model";
+  const stats = [
+    ["frontier spend", money(s.frontier_spend_usd),
+     "Actual USD billed by frontier executors (CLI-reported cost, or computed from token usage and pricing config)."],
+    ["local share of runs", Math.round(s.local_share * 100) + "%",
+     "Percentage of all recorded runs executed by local models (Ollama) rather than frontier executors."],
+    ["estimated savings", money(s.estimated_savings_usd),
+     `Notional ${ref} API value of successful local runs on tickets that never escalated, minus local GPU energy.`],
+    ["discarded local equiv.", money(s.local_waste_usd),
+     `Notional ${ref} API value of local tokens on tickets that later escalated. Not real spend — local runs only cost electricity.`],
+    ["local energy", money(s.energy_usd),
+     "Estimated electricity cost of local GPU runs (gpu_watts × run duration × kwh_price from config.yaml)."],
+  ];
+  for (const [label, value, tip] of stats) {
+    const d = el("div", "stat");
+    d.dataset.tip = tip;
+    d.tabIndex = 0;
+    d.append(el("b", null, value), el("small", null, label));
+    strip.append(d);
   }
 }
 

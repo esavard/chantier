@@ -145,8 +145,24 @@ Everyday commands:
 | `chantier show <ticket>` | transitions, runs, feedback |
 | `chantier approve / reject / unblock <ticket>` | gates |
 | `chantier bench [project]` | probe & benchmark local Ollama models |
+| `chantier lint-specs <project\|path>` | check specs against existing Python contracts & naming |
 | `chantier metrics [project]` | spend, local share, savings |
 | `chantier drain` / `resume` | before / after upgrading the factory |
+
+## Metrics & cost accounting
+
+The web board header strip and `chantier metrics [project]` track both **actual spend** and **notional local equivalents** (hover any stat in the web UI for a quick summary):
+
+| Stat | What it measures | Real spend? |
+|---|---|---|
+| **board progress** | `done / total` non-cancelled tickets (`green`: done, `orange`: awaiting merge, `blue`: running/reviewing). | — |
+| **frontier spend** | Total USD billed by frontier executors (CLI-reported cost when available, otherwise computed from `input_tokens`, `output_tokens`, `cache_read_tokens` and `pricing` in `config.yaml`). | **Yes** |
+| **local share of runs** | `local_runs / (local_runs + frontier_runs)` across all recorded runs. | — |
+| **estimated savings** | Notional value of **successful local runs on tickets that never escalated** (priced at `reference_model` rates), minus **local energy**. Failed local retries on tickets that still finish locally are neither saved nor counted as waste. | Notional estimate |
+| **discarded local equiv.** | Notional value (at `reference_model` rates) of local tokens spent on tickets that **eventually escalated** to a frontier executor. Because it prices local tokens at API rates, it can exceed `frontier spend` when a local model retries heavily — it is **not** extra money billed to your frontier provider. | **No** (local electricity only) |
+| **local energy** | Estimated electricity cost of local GPU runs: `(gpu_watts / 1000) × (seconds / 3600) × kwh_price` from `energy` in `config.yaml`. | **Yes** (electricity) |
+
+**How local tokens are priced fairly against frontier prompt caching:** when Ollama does not return `prompt_eval_cached_count` explicitly, chantier conservatively estimates prefix KV-cache reuse across consecutive turns in the same run (`min(prompt_eval_count, previous_prompt_eval_count)`, reset to `0` after context compaction). Those reused tokens are recorded under `cache_read_tokens` and priced at the reference model's `cache_read` rate rather than the full uncached `input` rate.
 
 ## Configuration
 
