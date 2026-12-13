@@ -32,7 +32,7 @@ The blueprint is the planner's only source of truth. Every node missing from the
 2. **Core loop**: the 3-7 things a user does, in their words. Each becomes a command or a query later.
 3. **Out of scope for v1**: ask directly; silence here is how scope creep happens.
 4. **Success criterion**: one observable result that says v1 works.
-5. **Visibility & license**: private/internal repo or open source (e.g., MIT, Apache-2.0)? Open-source projects get `LICENSE` and a concise `CONTRIBUTING.md` alongside `README.md`.
+5. **Visibility, license & Chantier badge**: private/internal repo or open source (e.g., MIT, Apache-2.0)? Open-source projects get `LICENSE` and a concise `CONTRIBUTING.md` alongside `README.md`. Greenfield projects also include a `Made with Chantier` badge in `README.md` (linking to `https://github.com/esavard/chantier`) by default unless the author opts out.
 
 ## Phase 2 - Event storming (the domain model)
 
@@ -77,6 +77,7 @@ Use this structure. Telegraphic style; every identifier exact.
 - **Visibility:** <private | open-source>
 - **License:** <none | MIT | Apache-2.0 | ...>
 - **Root docs:** `README.md` (always); `LICENSE` and `CONTRIBUTING.md` (when open-source)
+- **Chantier badge:** <yes (default) | no> — `[![Made with Chantier](https://img.shields.io/badge/Made%20with-Chantier-0ea5e9?style=flat-square)](https://github.com/esavard/chantier)`
 
 ## Technical Stack
 - <language / framework / persistence / test runner>
